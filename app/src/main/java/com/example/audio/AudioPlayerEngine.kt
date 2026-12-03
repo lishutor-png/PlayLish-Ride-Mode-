@@ -1,0 +1,699 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import com.example.data.model.AudioProfileMode
+import com.example.data.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.sin
+
+class AudioPlayerEngine(
+    private val context: Context,
+    private val onTrackCompleted: () -> Unit,
+    private val onPlaybackStateSyncNeeded: ((Boolean) -> Unit)? = null,
+    private val onMediaError: ((Track, String) -> Unit)? = null
+) {
+    private var mediaPlayer: MediaPlayer? = null
+    private var currentPfd: ParcelFileDescriptor? = null
+    private var synthTrack: AudioTrack? = null
+    private var synthJob: Job? = null
+    private var fadeInJob: Job? = null
+    private var normRampJob: Job? = null
+    private val scope = CoroutineScope(Dispatchers.Default)
+
+    private val audioEffectsController = AndroidAudioEffectsController()
+    private val synthDspProcessor = BalancedPlusDspPipeline.Processor(44100)
+
+    private var currentPlayingTrack: Track? = null
+    @Volatile
+    private var isCurrentlyPlaying = false
+    @Volatile
+    private var isPrepared = false
+    @Volatile
+    private var isPreparing = false
+    @Volatile
+    private var playWhenPrepared = false
+    @Volatile
+    private var hasError = false
+    @Volatile
+    private var recoveryAttempted = false
+    @Volatile
+    private var currentAllowSynthFallback = true
+    @Volatile
+    private var currentPositionMillis: Long = 0L
+
+    // Volume Factors
+    private var userVolume: Float = 0.85f               // 0.0 to 1.0
+    private var hearingSafetyCap: Float = 0.75f         // Max ceiling if hearing safety is enabled
+    private var isHearingSafetyActive: Boolean = true
+    @Volatile
+    private var sleepFadeMultiplier: Float = 1.0f       // For sleep timer gradual fade-out
+    @Volatile
+    private var playbackFadeMultiplier: Float = 1.0f    // For smooth anti-pop Fade-In on play/resume
+
+    // Balanced Plus Audio Engine Config (LUFS Normalization + True Peak + Vocal Clarity + Dynamic Control)
+    private var isLoudnessNormalizationActive: Boolean = true
+    private var targetLoudnessLufs: Float = LoudnessAnalyzer.REFERENCE_LUFS // -16.0 LUFS
+    private var dspConfig: BalancedPlusDspPipeline.DspConfig = BalancedPlusDspPipeline.buildSafeConfig(
+        profileMode = AudioProfileMode.BALANCED_PLUS,
+        vocalClarityEnabled = true,
+        dynamicControlEnabled = true,
+        truePeakLimiterEnabled = true
+    )
+
+    @Volatile
+    private var smoothedNormMultiplier: Float = 1.0f
+    @Volatile
+    private var targetNormMultiplier: Float = 1.0f
+
+    var appliedNormalizationGainDb: Float = 0.0f
+        private set
+    var isPeakProtected: Boolean = false
+        private set
+    var predictedTruePeakDbtp: Float = BalancedPlusDspPipeline.TRUE_PEAK_CEILING_DBTP
+        private set
+
+    val currentDspConfig: BalancedPlusDspPipeline.DspConfig
+        get() = dspConfig
+
+    val currentUserVolumePercent: Int
+        get() = (userVolume * 100f).toInt().coerceIn(0, 100)
+
+    val normalizationMultiplier: Float
+        get() {
+            val staging = recalculateGainStaging()
+            return if (isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f
+        }
+
+    private fun recalculateGainStaging(): BalancedPlusDspPipeline.GainStagingResult {
+        val track = currentPlayingTrack
+        val staging = BalancedPlusDspPipeline.computeSafeGainStaging(
+            normalizationEnabled = isLoudnessNormalizationActive,
+            targetLufs = targetLoudnessLufs,
+            integratedLufs = track?.integratedLufs,
+            legacyReplayGainDb = track?.replayGainDb ?: 0.0f,
+            truePeakDbtp = track?.truePeakDbtp,
+            dspConfig = dspConfig
+        )
+        appliedNormalizationGainDb = staging.appliedGainDb
+        isPeakProtected = staging.peakProtected
+        predictedTruePeakDbtp = staging.predictedTruePeakDbtp
+        targetNormMultiplier = staging.linearMultiplier
+        return staging
+    }
+
+    val currentTrack: Track? get() = currentPlayingTrack
+    val isPlaying: Boolean get() = isCurrentlyPlaying
+    val isPreparingOrPlaying: Boolean get() = isCurrentlyPlaying || (isPreparing && playWhenPrepared)
+
+    val currentPosition: Long
+        get() {
+            mediaPlayer?.let { mp ->
+                if (isPrepared && !hasError) {
+                    try {
+                        val pos = mp.currentPosition.toLong()
+                        if (pos >= 0L) {
+                            currentPositionMillis = pos
+                            return pos
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            return currentPositionMillis
+        }
+
+    val duration: Long
+        get() {
+            mediaPlayer?.let { mp ->
+                if (isPrepared && !hasError) {
+                    try {
+                        val d = mp.duration.toLong()
+                        if (d > 0) return d
+                    } catch (_: Exception) {}
+                }
+            }
+            return currentPlayingTrack?.durationMs ?: 0L
+        }
+
+    val effectiveVolume: Float
+        get() {
+            val base = if (isHearingSafetyActive) {
+                userVolume.coerceAtMost(hearingSafetyCap)
+            } else {
+                userVolume
+            }
+            val norm = if (isLoudnessNormalizationActive) smoothedNormMultiplier else 1.0f
+            // Also enforce safe ceiling when norm boosts slightly so MediaPlayer stays <= 1.0f
+            return (base * norm * playbackFadeMultiplier * sleepFadeMultiplier).coerceIn(0.0f, 1.0f)
+        }
+
+    val currentDecibels: Float
+        get() {
+            val vol = effectiveVolume
+            if (vol <= 0.001f) return -60.0f
+            return (20.0f * log10(vol)).coerceIn(-60.0f, 0.0f)
+        }
+
+    fun playTrack(track: Track, startPositionMs: Long = 0L, allowSynthFallback: Boolean = true) {
+        stop()
+        recoveryAttempted = false
+        currentAllowSynthFallback = allowSynthFallback
+        currentPlayingTrack = track
+        currentPositionMillis = startPositionMs.coerceAtLeast(0L)
+
+        // Compute new track's safe LUFS staging and start with smooth ramp & fade-in
+        val staging = recalculateGainStaging()
+        // Ramp smoothly from previous smoothed gain or gently settle at target without spike
+        rampNormalizationMultiplier(target = staging.linearMultiplier, durationMs = 140L)
+        triggerFadeIn(durationMs = 220L)
+
+        if (track.isDeviceFile && track.uri != null) {
+            playDeviceMedia(track, currentPositionMillis, autoPlay = true)
+        } else {
+            playSynthesizedTrack(track, currentPositionMillis)
+        }
+    }
+
+    /**
+     * Updates loudness metadata if background EBU R128 analysis finishes while this track is playing.
+     * Smoothly ramps gain so the listener never hears an abrupt jump.
+     */
+    fun updateCurrentTrackLoudness(updatedTrack: Track) {
+        if (currentPlayingTrack?.id != updatedTrack.id) return
+        currentPlayingTrack = updatedTrack
+        val staging = recalculateGainStaging()
+        rampNormalizationMultiplier(target = staging.linearMultiplier, durationMs = 200L)
+    }
+
+    private fun triggerFadeIn(durationMs: Long = 220L) {
+        fadeInJob?.cancel()
+        playbackFadeMultiplier = 0.08f
+        applyVolume()
+        fadeInJob = scope.launch {
+            val steps = 10
+            val stepMs = (durationMs / steps).coerceAtLeast(10L)
+            for (s in 1..steps) {
+                if (!isActive) return@launch
+                playbackFadeMultiplier = (0.08f + 0.92f * (s.toFloat() / steps.toFloat())).coerceIn(0.0f, 1.0f)
+                applyVolume()
+                delay(stepMs)
+            }
+            playbackFadeMultiplier = 1.0f
+            applyVolume()
+        }
+    }
+
+    private fun rampNormalizationMultiplier(target: Float, durationMs: Long = 140L) {
+        normRampJob?.cancel()
+        val start = smoothedNormMultiplier
+        if (abs(target - start) < 0.01f) {
+            smoothedNormMultiplier = target
+            applyVolume()
+            return
+        }
+        normRampJob = scope.launch {
+            val steps = 8
+            val stepMs = (durationMs / steps).coerceAtLeast(10L)
+            for (s in 1..steps) {
+                if (!isActive) return@launch
+                val t = s.toFloat() / steps.toFloat()
+                smoothedNormMultiplier = start + (target - start) * t
+                applyVolume()
+                delay(stepMs)
+            }
+            smoothedNormMultiplier = target
+            applyVolume()
+        }
+    }
+
+    private fun playDeviceMedia(track: Track, startPositionMs: Long, autoPlay: Boolean) {
+        val uriStr = track.uri
+        if (uriStr.isNullOrBlank()) {
+            playSynthesizedTrack(track, startPositionMs)
+            return
+        }
+
+        isPreparing = true
+        isPrepared = false
+        hasError = false
+        playWhenPrepared = autoPlay
+
+        try {
+            val parsedUri = Uri.parse(uriStr)
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .build()
+                )
+                try {
+                    setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
+                } catch (_: Exception) {}
+
+                var dataSourceSet = false
+                if (parsedUri.scheme == "content") {
+                    try {
+                        currentPfd?.close()
+                        currentPfd = context.contentResolver.openFileDescriptor(parsedUri, "r")
+                        currentPfd?.fileDescriptor?.let { fd ->
+                            setDataSource(fd)
+                            dataSourceSet = true
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (!dataSourceSet) {
+                    setDataSource(context, parsedUri)
+                }
+
+                setOnPreparedListener { mp ->
+                    isPreparing = false
+                    isPrepared = true
+                    hasError = false
+                    recoveryAttempted = false
+
+                    try {
+                        audioEffectsController.attachToSession(mp.audioSessionId, dspConfig)
+                    } catch (_: Throwable) {}
+
+                    val targetPos = currentPositionMillis
+                    if (targetPos > 0L) {
+                        try {
+                            mp.seekTo(targetPos.toInt())
+                        } catch (_: Exception) {}
+                    }
+                    applyVolume()
+                    if (playWhenPrepared) {
+                        try {
+                            mp.start()
+                            isCurrentlyPlaying = mp.isPlaying || true
+                        } catch (_: Exception) {
+                            isCurrentlyPlaying = false
+                            playWhenPrepared = false
+                            onPlaybackStateSyncNeeded?.invoke(false)
+                        }
+                    } else {
+                        isCurrentlyPlaying = false
+                    }
+                }
+                setOnCompletionListener {
+                    if (hasError || !isPrepared) return@setOnCompletionListener
+                    isCurrentlyPlaying = false
+                    playWhenPrepared = false
+                    currentPositionMillis = 0L
+                    onTrackCompleted()
+                }
+                setOnErrorListener { mp, _, _ ->
+                    if (isPrepared) {
+                        try {
+                            val pos = mp.currentPosition.toLong()
+                            if (pos >= 0L) currentPositionMillis = pos
+                        } catch (_: Exception) {}
+                    }
+                    val shouldResumePlaying = isCurrentlyPlaying || playWhenPrepared
+
+                    hasError = true
+                    isPreparing = false
+                    isPrepared = false
+                    isCurrentlyPlaying = false
+                    playWhenPrepared = false
+
+                    releaseMediaPlayerInternal(mp)
+
+                    if (shouldResumePlaying) {
+                        if (!recoveryAttempted) {
+                            recoveryAttempted = true
+                            playDeviceMedia(track, currentPositionMillis, autoPlay = true)
+                        } else if (currentAllowSynthFallback) {
+                            playSynthesizedTrack(track, currentPositionMillis)
+                        } else {
+                            onPlaybackStateSyncNeeded?.invoke(false)
+                            onMediaError?.invoke(track, "File audio tidak ditemukan atau izin penyimpanan dicabut.")
+                        }
+                    } else {
+                        onPlaybackStateSyncNeeded?.invoke(false)
+                    }
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayer = player
+        } catch (_: Exception) {
+            isPreparing = false
+            isPrepared = false
+            hasError = true
+            releaseMediaPlayerInternal(mediaPlayer)
+            if (autoPlay && currentAllowSynthFallback) {
+                playSynthesizedTrack(track, startPositionMs)
+            } else {
+                onPlaybackStateSyncNeeded?.invoke(false)
+                if (!currentAllowSynthFallback) {
+                    onMediaError?.invoke(track, "File audio tidak dapat diakses atau telah dipindahkan.")
+                }
+            }
+        }
+    }
+
+    private fun releaseMediaPlayerInternal(mp: MediaPlayer?) {
+        audioEffectsController.release()
+        try {
+            mp?.setOnCompletionListener(null)
+            mp?.setOnErrorListener(null)
+            mp?.setOnPreparedListener(null)
+            mp?.reset()
+            mp?.release()
+        } catch (_: Exception) {}
+        if (mp == mediaPlayer || mp == null) {
+            mediaPlayer = null
+        }
+        try {
+            currentPfd?.close()
+        } catch (_: Exception) {}
+        currentPfd = null
+    }
+
+    private fun releaseSynthInternal() {
+        synthJob?.cancel()
+        synthJob = null
+        audioEffectsController.release()
+        try {
+            synthTrack?.pause()
+            synthTrack?.flush()
+            synthTrack?.stop()
+            synthTrack?.release()
+        } catch (_: Exception) {}
+        synthTrack = null
+    }
+
+    private fun playSynthesizedTrack(track: Track, startPositionMs: Long) {
+        releaseSynthInternal()
+        val sampleRate = 44100
+        val bufferSize = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ) * 2
+
+        val trackOut = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build()
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        synthTrack = trackOut
+        try {
+            audioEffectsController.attachToSession(trackOut.audioSessionId, dspConfig)
+        } catch (_: Throwable) {}
+
+        synthTrack?.play()
+        isCurrentlyPlaying = true
+        playWhenPrepared = true
+        startSynthLoop(track, startPositionMs)
+    }
+
+    private fun startSynthLoop(track: Track, startPositionMs: Long) {
+        synthJob?.cancel()
+        val sampleRate = 44100
+        val chordProgressions = when (track.synthScaleType) {
+            1 -> listOf(220.0, 261.63, 329.63, 392.0)   // Energetic A minor 7th
+            2 -> listOf(144.0, 216.0, 288.0, 432.0)    // 432Hz sleep resonance
+            3 -> listOf(261.63, 329.63, 392.0, 523.25) // Acoustic C Major
+            else -> listOf(196.0, 246.94, 293.66, 369.99) // Chill G Major
+        }
+
+        synthDspProcessor.resetGainImmediate(1.0f)
+
+        synthJob = scope.launch {
+            val chunkSamples = 2048
+            val floatStereo = FloatArray(chunkSamples * 2)
+            val pcmBuffer = ShortArray(chunkSamples * 2)
+            var phase = 0.0
+            val startTime = System.currentTimeMillis() - startPositionMs
+            val rawDuration = track.durationMs
+            val totalDuration = if (rawDuration > 1000L) rawDuration else 180000L
+
+            while (isActive && isCurrentlyPlaying) {
+                val elapsed = System.currentTimeMillis() - startTime
+                currentPositionMillis = elapsed
+
+                if (elapsed >= totalDuration) {
+                    isCurrentlyPlaying = false
+                    playWhenPrepared = false
+                    currentPositionMillis = 0L
+                    launch(Dispatchers.Main) { onTrackCompleted() }
+                    break
+                }
+
+                val chordIdx = ((elapsed / 2500) % chordProgressions.size).toInt()
+                val baseFreq = chordProgressions[chordIdx]
+                val subFreq = baseFreq / 2.0
+
+                val vol = effectiveVolume
+                synthDspProcessor.configure(dspConfig, vol)
+
+                for (i in 0 until chunkSamples) {
+                    val t = (phase + i) / sampleRate
+                    val sample1 = sin(2.0 * Math.PI * baseFreq * t) * 0.4
+                    val sample2 = sin(2.0 * Math.PI * (baseFreq * 1.5) * t) * 0.25
+                    val sampleSub = sin(2.0 * Math.PI * subFreq * t) * 0.2
+                    val lfo = (sin(2.0 * Math.PI * 0.5 * t) + 1.0) * 0.5
+                    val raw = ((sample1 + sample2 + sampleSub) * (0.6 + 0.4 * lfo)).toFloat()
+                    floatStereo[i * 2] = raw
+                    floatStereo[i * 2 + 1] = raw
+                }
+
+                // Process through Balanced Plus DSP Pipeline (EQ + Dynamic Control + -1 dBTP Limiter)
+                synthDspProcessor.processStereoInterleaved(floatStereo, chunkSamples)
+
+                for (i in 0 until chunkSamples * 2) {
+                    pcmBuffer[i] = (floatStereo[i] * 32767.0f).coerceIn(-32768f, 32767f).toInt().toShort()
+                }
+
+                phase += chunkSamples
+                try {
+                    val written = synthTrack?.write(pcmBuffer, 0, pcmBuffer.size) ?: -1
+                    if (written < 0) {
+                        if (isActive && isCurrentlyPlaying) {
+                            isCurrentlyPlaying = false
+                            playWhenPrepared = false
+                            launch(Dispatchers.Main) { onPlaybackStateSyncNeeded?.invoke(false) }
+                        }
+                        break
+                    }
+                } catch (_: Exception) {
+                    if (isActive && isCurrentlyPlaying) {
+                        isCurrentlyPlaying = false
+                        playWhenPrepared = false
+                        launch(Dispatchers.Main) { onPlaybackStateSyncNeeded?.invoke(false) }
+                    }
+                    break
+                }
+                delay(15)
+            }
+        }
+    }
+
+    fun resume(fallbackPositionMs: Long = -1L) {
+        val track = currentPlayingTrack ?: return
+
+        if (fallbackPositionMs > 0L && (currentPositionMillis == 0L || (mediaPlayer == null && synthTrack == null))) {
+            currentPositionMillis = fallbackPositionMs
+        }
+
+        recalculateGainStaging()
+        triggerFadeIn(durationMs = 180L)
+
+        mediaPlayer?.let { mp ->
+            if (isPrepared && !hasError) {
+                try {
+                    if (mp.isPlaying) {
+                        applyVolume()
+                        isCurrentlyPlaying = true
+                        playWhenPrepared = true
+                        return
+                    }
+                    applyVolume()
+                    mp.start()
+                    if (mp.isPlaying) {
+                        isCurrentlyPlaying = true
+                        playWhenPrepared = true
+                        return
+                    }
+                } catch (_: Exception) {}
+                try {
+                    val pos = mp.currentPosition.toLong()
+                    if (pos > 0L) currentPositionMillis = pos
+                } catch (_: Exception) {}
+                releaseMediaPlayerInternal(mp)
+                isPrepared = false
+                isPreparing = false
+            } else if (isPreparing && !hasError) {
+                playWhenPrepared = true
+                isCurrentlyPlaying = true
+                return
+            }
+        }
+
+        synthTrack?.let { st ->
+            try {
+                if (st.state == AudioTrack.STATE_INITIALIZED) {
+                    st.play()
+                    isCurrentlyPlaying = true
+                    playWhenPrepared = true
+                    startSynthLoop(track, currentPositionMillis)
+                    return
+                }
+            } catch (_: Exception) {}
+            releaseSynthInternal()
+        }
+
+        val resumePos = currentPositionMillis.coerceAtLeast(fallbackPositionMs.coerceAtLeast(0L))
+        playTrack(track, resumePos, allowSynthFallback = currentAllowSynthFallback)
+    }
+
+    fun pause() {
+        fadeInJob?.cancel()
+        playWhenPrepared = false
+        isCurrentlyPlaying = false
+        mediaPlayer?.let { mp ->
+            try {
+                if (isPrepared && !hasError) {
+                    val pos = mp.currentPosition.toLong()
+                    if (pos >= 0L) {
+                        currentPositionMillis = pos
+                    }
+                    if (mp.isPlaying) {
+                        mp.pause()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        synthJob?.cancel()
+        synthJob = null
+        try {
+            synthTrack?.pause()
+        } catch (_: Exception) {}
+    }
+
+    fun stop() {
+        fadeInJob?.cancel()
+        normRampJob?.cancel()
+        playWhenPrepared = false
+        isCurrentlyPlaying = false
+        isPrepared = false
+        isPreparing = false
+        hasError = false
+        playbackFadeMultiplier = 1.0f
+        releaseMediaPlayerInternal(mediaPlayer)
+        releaseSynthInternal()
+    }
+
+    fun clearTrackAndStop() {
+        stop()
+        currentPlayingTrack = null
+        currentPositionMillis = 0L
+        recoveryAttempted = false
+    }
+
+    fun seekTo(positionMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        currentPositionMillis = safePos
+        mediaPlayer?.let { mp ->
+            if (isPrepared && !hasError) {
+                try {
+                    mp.seekTo(safePos.toInt())
+                } catch (_: Exception) {}
+            }
+        }
+        if (synthJob != null && currentPlayingTrack != null) {
+            synthJob?.cancel()
+            if (synthTrack != null && synthTrack?.state == AudioTrack.STATE_INITIALIZED) {
+                startSynthLoop(currentPlayingTrack!!, safePos)
+            } else {
+                playSynthesizedTrack(currentPlayingTrack!!, safePos)
+            }
+        }
+    }
+
+    fun setUserVolume(volume: Float) {
+        userVolume = volume.coerceIn(0.0f, 1.0f)
+        applyVolume()
+    }
+
+    fun setHearingSafety(enabled: Boolean, maxSafeCapPercent: Int) {
+        isHearingSafetyActive = enabled
+        hearingSafetyCap = (maxSafeCapPercent / 100.0f).coerceIn(0.3f, 1.0f)
+        applyVolume()
+    }
+
+    fun setFadeMultiplier(multiplier: Float) {
+        sleepFadeMultiplier = multiplier.coerceIn(0.0f, 1.0f)
+        applyVolume()
+    }
+
+    fun setLoudnessNormalization(enabled: Boolean, targetLufs: Float) {
+        isLoudnessNormalizationActive = enabled
+        targetLoudnessLufs = targetLufs
+        val staging = recalculateGainStaging()
+        rampNormalizationMultiplier(
+            target = if (enabled) staging.linearMultiplier else 1.0f,
+            durationMs = 120L
+        )
+    }
+
+    fun setBalancedPlusConfig(
+        profileMode: AudioProfileMode,
+        vocalClarityEnabled: Boolean,
+        dynamicControlEnabled: Boolean,
+        truePeakLimiterEnabled: Boolean,
+        customPresetName: String? = null,
+        bassBoostLevel: Int = 200
+    ) {
+        dspConfig = BalancedPlusDspPipeline.buildSafeConfig(
+            profileMode = profileMode,
+            vocalClarityEnabled = vocalClarityEnabled,
+            dynamicControlEnabled = dynamicControlEnabled,
+            truePeakLimiterEnabled = truePeakLimiterEnabled,
+            customPresetName = customPresetName,
+            bassBoostLevel = bassBoostLevel
+        )
+        audioEffectsController.applyConfig(dspConfig)
+        val staging = recalculateGainStaging()
+        rampNormalizationMultiplier(
+            target = if (isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f,
+            durationMs = 100L
+        )
+    }
+
+    private fun applyVolume() {
+        val vol = effectiveVolume
+        try {
+            mediaPlayer?.setVolume(vol, vol)
+        } catch (_: Exception) {}
+    }
+}

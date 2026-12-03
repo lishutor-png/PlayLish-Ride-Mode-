@@ -1,0 +1,8 @@
+{
+  "name": "PlayLish Ride Mode",
+  "description": "Your Music, Your Ride. Hi-Res audio player with Balanced Plus LUFS normalization, True Peak protection, Vocal Mode, and Ride Mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
