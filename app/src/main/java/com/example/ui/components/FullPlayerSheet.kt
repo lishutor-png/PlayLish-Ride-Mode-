@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
@@ -100,10 +99,10 @@ fun FullPlayerSheet(
     isSleepTimerActive: Boolean,
     sleepTimerRemainingSeconds: Long,
     isWaitingForTrackEndToSleep: Boolean = false,
-    loudnessNormalizationActive: Boolean = true,
+    loudnessNormalizationActive: Boolean = false,
     appliedGainDb: Float = 0.0f,
-    audioProfileMode: AudioProfileMode = AudioProfileMode.BALANCED_PLUS,
-    truePeakLimiterEnabled: Boolean = true,
+    audioProfileMode: AudioProfileMode = AudioProfileMode.BALANCED,
+    truePeakLimiterEnabled: Boolean = false,
     currentLyrics: List<LyricLine> = emptyList(),
     activeLyricIndex: Int = -1,
     onTogglePlayPause: () -> Unit,
@@ -254,19 +253,6 @@ fun FullPlayerSheet(
                                     tint = TextMuted
                                 )
                             }
-                        }
-
-                        IconButton(
-                            onClick = onEnterRideMode,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("full_player_ride_mode_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.DirectionsBike,
-                                contentDescription = "Masuk Ride Mode",
-                                tint = SportOrange
-                            )
                         }
 
                         IconButton(

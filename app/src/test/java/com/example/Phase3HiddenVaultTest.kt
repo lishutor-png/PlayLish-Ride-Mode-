@@ -184,6 +184,7 @@ class Phase3HiddenVaultTest {
         var shuffleClicked = false
         val t = Track(id = "ui_v1", title = "Night Ride Secret", artist = "Stealth", album = "Vault", durationMs = 180_000L)
 
+        var openedFullPlayer = false
         composeTestRule.setContent {
             MyApplicationTheme {
                 VaultScreen(
@@ -199,8 +200,8 @@ class Phase3HiddenVaultTest {
                     totalQueueCount = 1,
                     isSleepTimerActive = false,
                     sleepTimerRemainingSeconds = 0L,
-                    audioProfileMode = AudioProfileMode.BALANCED_PLUS,
-                    loudnessNormalizationActive = true,
+                    audioProfileMode = AudioProfileMode.BALANCED,
+                    loudnessNormalizationActive = false,
                     mainLibraryTracks = emptyList(),
                     vaultStatusMessage = null,
                     onClearStatusMessage = {},
@@ -216,6 +217,7 @@ class Phase3HiddenVaultTest {
                     onReshuffle = {},
                     onOpenSleepTimer = {},
                     onOpenAudioSettings = {},
+                    onOpenFullPlayer = { openedFullPlayer = true },
                     onLockVault = { lockedClicked = true }
                 )
             }
@@ -223,12 +225,14 @@ class Phase3HiddenVaultTest {
 
         composeTestRule.onNodeWithTag("vault_screen").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("Night Ride Secret")[0].assertIsDisplayed()
-        composeTestRule.onNodeWithTag("vault_play_pause_btn").performClick()
+        composeTestRule.onNodeWithTag("mini_player_play_pause").performClick()
+        composeTestRule.onNodeWithTag("mini_player_bar").performClick()
         composeTestRule.onNodeWithTag("vault_shuffle_btn").performClick()
         composeTestRule.onNodeWithTag("vault_lock_btn").performClick()
         composeTestRule.waitForIdle()
 
         assertTrue(playPauseClicked)
+        assertTrue(openedFullPlayer)
         assertTrue(shuffleClicked)
         assertTrue(lockedClicked)
     }

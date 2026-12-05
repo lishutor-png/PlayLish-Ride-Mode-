@@ -147,26 +147,73 @@ class MusicRepository(private val context: Context) {
             context.contentResolver.takePersistableUriPermission(uri, flags)
         } catch (_: Exception) {}
 
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, uri)
-            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                ?: uri.lastPathSegment?.substringAfterLast("/")?.substringBeforeLast(".") ?: "Lagu Impor"
-            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: "Artis Impor"
-            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                ?: if (isVaultPrivate) "Koleksi Privat" else "Koleksi Impor"
-            val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            val duration = durationStr?.toLongOrNull() ?: 180000L
-            val bitrateStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
-            val bitrateKbps = (bitrateStr?.toIntOrNull() ?: 320000) / 1000
-            val mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) ?: "audio/mpeg"
+        val displayName = getFileNameFromUri(uri)
+        val fallbackTitle = displayName
+            .substringBeforeLast(".")
+            .takeIf { it.isNotBlank() }
+            ?: "Lagu Impor"
+        val fallbackExt = displayName
+            .substringAfterLast(".", "")
+            .uppercase()
+            .takeIf { it in listOf("MP3", "FLAC", "WAV", "ALAC", "AAC", "OGG", "OPUS", "M4A") }
 
-            val format = when {
+        val readable = when (uri.scheme?.lowercase()) {
+            "file", null -> {
+                val f = java.io.File(uri.path ?: uri.toString())
+                f.exists() && f.isFile && f.canRead() && f.length() > 0L
+            }
+            else -> {
+                val viaFd = try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize != 0L } ?: false
+                } catch (_: Throwable) {
+                    false
+                }
+                viaFd || try {
+                    context.contentResolver.openInputStream(uri)?.use { it.read() != -1 } ?: false
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+        }
+        if (!readable) return@withContext null
+
+        val retriever = MediaMetadataRetriever()
+        var metadataReady = false
+        try {
+            try {
+                retriever.setDataSource(context, uri)
+                metadataReady = true
+            } catch (_: Exception) {
+                try {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        retriever.setDataSource(pfd.fileDescriptor)
+                        metadataReady = true
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val title = (if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE) else null)
+                ?.takeIf { it.isNotBlank() } ?: fallbackTitle
+            val artist = (if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST) else null)
+                ?.takeIf { it.isNotBlank() } ?: "Artis Impor"
+            val album = (if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM) else null)
+                ?.takeIf { it.isNotBlank() }
+                ?: if (isVaultPrivate) "Koleksi Privat" else "Koleksi Impor"
+            val durationStr = if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) else null
+            val duration = durationStr?.toLongOrNull()?.takeIf { it > 0L } ?: 180000L
+            val bitrateStr = if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE) else null
+            val bitrateKbps = (bitrateStr?.toIntOrNull() ?: 320000) / 1000
+            val mimeType = (if (metadataReady) retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) else null)
+                ?: context.contentResolver.getType(uri)
+                ?: "audio/mpeg"
+
+            val format = fallbackExt ?: when {
                 mimeType.contains("flac", ignoreCase = true) -> "FLAC"
                 mimeType.contains("wav", ignoreCase = true) -> "WAV"
                 mimeType.contains("alac", ignoreCase = true) -> "ALAC"
                 mimeType.contains("ogg", ignoreCase = true) -> "OGG"
                 mimeType.contains("aac", ignoreCase = true) -> "AAC"
+                mimeType.contains("mp4", ignoreCase = true) || mimeType.contains("m4a", ignoreCase = true) -> "M4A"
                 mimeType.contains("opus", ignoreCase = true) -> "OPUS"
                 else -> "MP3"
             }
@@ -175,7 +222,10 @@ class MusicRepository(private val context: Context) {
             val autoLyrics = companionLyrics ?: findMatchingLyricsForUri(uri, title)
 
             // Extract embedded album art (APIC frame in ID3 / FLAC)
-            val embeddedArt = retriever.embeddedPicture
+            val embeddedArt = if (metadataReady) {
+                try { retriever.embeddedPicture } catch (_: Exception) { null }
+            } else null
+
             val albumArtUri: String? = if (embeddedArt != null && embeddedArt.isNotEmpty()) {
                 try {
                     val artDir = if (isVaultPrivate) {

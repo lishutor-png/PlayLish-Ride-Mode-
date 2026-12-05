@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome P + L + Soundwave Speed Emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,26 L36,26 L25,82 L85,82 L81,92 L13,92 Z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M43,16 L78,16 L88,26 L82,46 L70,56 L46,56 L42,76 L31,76 Z M52,26 L48,46 L65,46 L72,42 L76,33 L70,26 Z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51,65 L58,65 L56,76 L49,76 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M62,60 L69,60 L66,76 L59,76 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M75,53 L82,53 L78,76 L71,76 Z" />
+</vector>

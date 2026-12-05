@@ -108,7 +108,6 @@ class Phase2SportUiTest {
         composeTestRule.onNodeWithTag("full_player_next_btn").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("full_player_prev_btn").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("full_player_shuffle_btn").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("full_player_ride_mode_btn").performClick()
         composeTestRule.onNodeWithTag("full_player_eq_btn").performClick()
         composeTestRule.waitForIdle()
 
@@ -116,7 +115,7 @@ class Phase2SportUiTest {
         assertEquals(1, nextCount)
         assertEquals(1, prevCount)
         assertEquals(1, shuffleCount)
-        assertEquals(1, rideModeClicks)
+        assertEquals(0, rideModeClicks)
         assertEquals(1, eqClicks)
     }
 
@@ -286,7 +285,8 @@ class Phase2SportUiTest {
         }
 
         composeTestRule.onNodeWithText("PLAYLISH").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("enter_ride_mode_btn").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("playlist_top_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("import_music_top_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("reshuffle_button").assertIsDisplayed()
         composeTestRule.onNodeWithText("Midnight Apex").assertIsDisplayed()
         composeTestRule.onNodeWithText("3:25").assertIsDisplayed()
@@ -296,7 +296,7 @@ class Phase2SportUiTest {
         composeTestRule.onNodeWithTag("add_to_playlist_p2_track_1").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
-        assertTrue(rideOpened)
+        assertFalse(rideOpened)
         assertTrue(playlistAdded)
     }
 
@@ -362,9 +362,9 @@ class Phase2SportUiTest {
             vm.closeFullPlayer()
             assertFalse(vm.uiState.value.isFullPlayerOpen)
 
-            // Ride mode navigation
+            // Single main player enforcement: Ride Mode overlay stays disabled
             vm.enterRideMode()
-            assertTrue(vm.uiState.value.isRideModeActive)
+            assertFalse(vm.uiState.value.isRideModeActive)
             vm.exitRideMode()
             assertFalse(vm.uiState.value.isRideModeActive)
 

@@ -333,6 +333,7 @@ class BalancedPlusAndRideModeTest {
             durationMs = 120_000L, integratedLufs = -8.0f, truePeakDbtp = -0.2f, loudnessAnalyzed = true
         )
 
+        engine.setExtraAudioProcessingEnabled(true)
         engine.setLoudnessNormalization(true, -16.0f)
         engine.setHearingSafety(true, 100)
         engine.setUserVolume(0.85f)
@@ -418,10 +419,10 @@ class BalancedPlusAndRideModeTest {
             androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(app)
         )[MusicPlayerViewModel::class.java]
         try {
-            // Enter & exit Ride Mode
+            // Single main music player enforcement: enterRideMode does not open a separate player screen
             assertFalse(vm.uiState.value.isRideModeActive)
             vm.enterRideMode()
-            assertTrue(vm.uiState.value.isRideModeActive)
+            assertFalse(vm.uiState.value.isRideModeActive)
             vm.exitRideMode()
             assertFalse(vm.uiState.value.isRideModeActive)
 

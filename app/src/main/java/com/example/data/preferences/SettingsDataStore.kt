@@ -58,6 +58,25 @@ class SettingsDataStore(private val context: Context) {
         val VOCAL_CLARITY_ENABLED = booleanPreferencesKey("vocal_clarity_enabled")
         val DYNAMIC_CONTROL_ENABLED = booleanPreferencesKey("dynamic_control_enabled")
         val TRUE_PEAK_LIMITER_ENABLED = booleanPreferencesKey("true_peak_limiter_enabled")
+        val AUDIO_RECOVERY_V1_APPLIED = booleanPreferencesKey("audio_recovery_v1_applied")
+    }
+
+    suspend fun applyOneTimeAudioRecoveryResetIfNeeded() {
+        context.dataStore.edit { preferences ->
+            if (preferences[PreferencesKeys.AUDIO_RECOVERY_V1_APPLIED] != true) {
+                preferences[PreferencesKeys.HEARING_PROTECTION] = false
+                preferences[PreferencesKeys.MAX_SAFE_VOLUME] = 100
+                preferences[PreferencesKeys.TARGET_SAFE_DB] = 0.0f
+                preferences[PreferencesKeys.EQUALIZER_PRESET] = "Flat"
+                preferences[PreferencesKeys.BASS_BOOST] = 0
+                preferences[PreferencesKeys.LOUDNESS_NORMALIZATION] = false
+                preferences[PreferencesKeys.AUDIO_PROFILE_MODE] = AudioProfileMode.BALANCED.id
+                preferences[PreferencesKeys.VOCAL_CLARITY_ENABLED] = false
+                preferences[PreferencesKeys.DYNAMIC_CONTROL_ENABLED] = false
+                preferences[PreferencesKeys.TRUE_PEAK_LIMITER_ENABLED] = false
+                preferences[PreferencesKeys.AUDIO_RECOVERY_V1_APPLIED] = true
+            }
+        }
     }
 
     val userSettingsFlow: Flow<UserSettings> = context.dataStore.data.map { preferences ->
@@ -66,21 +85,21 @@ class SettingsDataStore(private val context: Context) {
             sleepModeFinishSong = preferences[PreferencesKeys.SLEEP_FINISH_SONG] ?: false,
             sleepVolumeFade = preferences[PreferencesKeys.SLEEP_VOLUME_FADE] ?: true,
             sleepFadeDurationSeconds = preferences[PreferencesKeys.SLEEP_FADE_DURATION] ?: 30,
-            hearingProtectionEnabled = preferences[PreferencesKeys.HEARING_PROTECTION] ?: true,
-            maxSafeVolumePercent = preferences[PreferencesKeys.MAX_SAFE_VOLUME] ?: 75,
-            targetSafeDb = preferences[PreferencesKeys.TARGET_SAFE_DB] ?: -12.0f,
-            equalizerPreset = preferences[PreferencesKeys.EQUALIZER_PRESET] ?: "Balanced Plus",
-            bassBoostLevel = preferences[PreferencesKeys.BASS_BOOST] ?: 200,
+            hearingProtectionEnabled = preferences[PreferencesKeys.HEARING_PROTECTION] ?: false,
+            maxSafeVolumePercent = preferences[PreferencesKeys.MAX_SAFE_VOLUME] ?: 100,
+            targetSafeDb = preferences[PreferencesKeys.TARGET_SAFE_DB] ?: 0.0f,
+            equalizerPreset = preferences[PreferencesKeys.EQUALIZER_PRESET] ?: "Flat",
+            bassBoostLevel = preferences[PreferencesKeys.BASS_BOOST] ?: 0,
             hiResEngineEnabled = preferences[PreferencesKeys.HI_RES_ENGINE] ?: true,
             isShuffleEnabled = preferences[PreferencesKeys.IS_SHUFFLE] ?: false,
             sortQueueByShuffleOrder = preferences[PreferencesKeys.SORT_BY_SHUFFLE] ?: false,
-            loudnessNormalizationEnabled = preferences[PreferencesKeys.LOUDNESS_NORMALIZATION] ?: true,
+            loudnessNormalizationEnabled = preferences[PreferencesKeys.LOUDNESS_NORMALIZATION] ?: false,
             targetLoudnessLufs = preferences[PreferencesKeys.TARGET_LOUDNESS_LUFS] ?: -16.0f,
             audioProfileMode = preferences[PreferencesKeys.AUDIO_PROFILE_MODE]
-                ?: AudioProfileMode.BALANCED_PLUS.id,
-            vocalClarityEnabled = preferences[PreferencesKeys.VOCAL_CLARITY_ENABLED] ?: true,
-            dynamicControlEnabled = preferences[PreferencesKeys.DYNAMIC_CONTROL_ENABLED] ?: true,
-            truePeakLimiterEnabled = preferences[PreferencesKeys.TRUE_PEAK_LIMITER_ENABLED] ?: true
+                ?: AudioProfileMode.BALANCED.id,
+            vocalClarityEnabled = preferences[PreferencesKeys.VOCAL_CLARITY_ENABLED] ?: false,
+            dynamicControlEnabled = preferences[PreferencesKeys.DYNAMIC_CONTROL_ENABLED] ?: false,
+            truePeakLimiterEnabled = preferences[PreferencesKeys.TRUE_PEAK_LIMITER_ENABLED] ?: false
         )
     }.distinctUntilChanged()
 

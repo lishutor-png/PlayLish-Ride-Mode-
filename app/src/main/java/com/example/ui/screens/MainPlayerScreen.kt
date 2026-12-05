@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -111,20 +113,38 @@ fun MainPlayerScreen(
 
     // File Picker for importing audio files directly
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
+        contract = object : ActivityResultContracts.OpenMultipleDocuments() {
+            override fun createIntent(context: Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
+            }
+        }
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importAudioFiles(uris)
         }
     }
 
-    // File Picker for importing audio files directly into Hidden Music Vault
+    // SAF File Picker (ACTION_OPEN_DOCUMENT + persistable permission) for Hidden Music Vault
     val vaultFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importVaultAudioFiles(uris)
+        contract = object : ActivityResultContracts.OpenMultipleDocuments() {
+            override fun createIntent(context: Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
+            }
         }
+    ) { uris ->
+        viewModel.onVaultDocumentPickerResult(uris)
     }
 
     // File Picker for importing LRC/TXT lyrics directly
@@ -132,7 +152,12 @@ fun MainPlayerScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let {
-            val targetTrack = uiState.trackToImportLyrics ?: uiState.currentTrack
+            val activeFallbackTrack = if (uiState.isVaultUnlocked && uiState.isVaultScreenOpen) {
+                uiState.activeVaultTrack
+            } else {
+                uiState.currentTrack
+            }
+            val targetTrack = uiState.trackToImportLyrics ?: activeFallbackTrack
             if (targetTrack != null) {
                 viewModel.importLyricsFromUri(targetTrack.id, it)
             }
@@ -156,15 +181,6 @@ fun MainPlayerScreen(
         }
     }
 
-    // Hardware Back Button Handling
-    BackHandler(enabled = uiState.isFullPlayerOpen || uiState.showLyricsFullScreen) {
-        if (uiState.showLyricsFullScreen) {
-            viewModel.setShowLyricsFullScreen(false)
-        } else if (uiState.isFullPlayerOpen) {
-            viewModel.closeFullPlayer()
-        }
-    }
-
     Scaffold(
         modifier = modifier
             .fillMaxSize()
@@ -177,35 +193,6 @@ fun MainPlayerScreen(
                 .padding(innerPadding)
                 .statusBarsPadding()
         ) {
-            if (uiState.isRideModeActive) {
-                RideModeScreen(
-                    track = uiState.currentTrack,
-                    isPlaying = uiState.isPlaying,
-                    currentPositionMs = uiState.currentPositionMs,
-                    durationMs = uiState.durationMs,
-                    queuePosition = uiState.currentQueuePosition,
-                    totalQueueCount = uiState.totalQueueCount,
-                    userVolumePercent = uiState.userVolumePercent,
-                    effectiveVolumePercent = uiState.effectiveVolumePercent,
-                    hearingProtectionEnabled = userSettings.hearingProtectionEnabled,
-                    maxSafeVolumePercent = userSettings.maxSafeVolumePercent,
-                    currentDecibels = uiState.currentDecibels,
-                    isSleepTimerActive = uiState.isSleepTimerActive,
-                    sleepTimerSecondsRemaining = uiState.sleepTimerRemainingSeconds,
-                    isWaitingForTrackEndToSleep = uiState.isWaitingForTrackEndToSleep,
-                    audioProfileMode = uiState.audioProfileMode,
-                    loudnessNormalizationEnabled = uiState.loudnessNormalizationActive,
-                    appliedGainDb = uiState.appliedNormalizationGainDb,
-                    onTogglePlayPause = { viewModel.togglePlayPause() },
-                    onPlayNext = { viewModel.playNext() },
-                    onPlayPrevious = { viewModel.playPrevious() },
-                    onSeekTo = { viewModel.seekTo(it) },
-                    onVolumeChange = { viewModel.setUserVolume(it) },
-                    onOpenSleepTimer = { viewModel.setShowSleepTimerDialog(true) },
-                    onSelectAudioProfile = { viewModel.setAudioProfileMode(it) },
-                    onExitRideMode = { viewModel.exitRideMode() }
-                )
-            } else {
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -237,7 +224,6 @@ fun MainPlayerScreen(
                     onOpenEqualizer = { viewModel.setShowEqualizerDialog(true) },
                     onImportMusic = { filePickerLauncher.launch(arrayOf("*/*", "audio/*", "text/*", "application/octet-stream")) },
                     onOpenSettings = { viewModel.setShowSettingsDialog(true) },
-                    onEnterRideMode = { viewModel.enterRideMode() },
                     onLogoTripleTap = { viewModel.onLogoTripleTap() }
                 )
 
@@ -491,88 +477,6 @@ fun MainPlayerScreen(
                 }
             }
 
-            // Full Player Modal Screen
-            AnimatedVisibility(
-                visible = uiState.isFullPlayerOpen,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it })
-            ) {
-                FullPlayerSheet(
-                    track = uiState.currentTrack,
-                    isPlaying = uiState.isPlaying,
-                    currentPositionMs = uiState.currentPositionMs,
-                    durationMs = uiState.durationMs,
-                    orderBadge = uiState.currentQueuePosition,
-                    totalQueueCount = uiState.totalQueueCount,
-                    isShuffleActive = uiState.isShuffleEnabled,
-                    repeatMode = uiState.repeatMode,
-                    currentDecibels = uiState.currentDecibels,
-                    isSleepTimerActive = uiState.isSleepTimerActive,
-                    sleepTimerRemainingSeconds = uiState.sleepTimerRemainingSeconds,
-                    isWaitingForTrackEndToSleep = uiState.isWaitingForTrackEndToSleep,
-                    loudnessNormalizationActive = uiState.loudnessNormalizationActive,
-                    appliedGainDb = uiState.appliedNormalizationGainDb,
-                    audioProfileMode = uiState.audioProfileMode,
-                    truePeakLimiterEnabled = uiState.truePeakLimiterEnabled,
-                    currentLyrics = uiState.currentLyrics,
-                    activeLyricIndex = uiState.activeLyricIndex,
-                    onTogglePlayPause = { viewModel.togglePlayPause() },
-                    onPlayNext = { viewModel.playNext() },
-                    onPlayPrevious = { viewModel.playPrevious() },
-                    onSeekTo = { viewModel.seekTo(it) },
-                    onToggleShuffle = { viewModel.toggleShuffle() },
-                    onReshuffle = { viewModel.reshuffle() },
-                    onCycleRepeat = { viewModel.cycleRepeatMode() },
-                    onOpenSleepTimer = { viewModel.setShowSleepTimerDialog(true) },
-                    onOpenEqualizer = { viewModel.setShowEqualizerDialog(true) },
-                    onEnterRideMode = { viewModel.enterRideMode() },
-                    onOpenLyrics = { viewModel.setShowLyricsFullScreen(true) },
-                    onImportLyrics = {
-                        uiState.currentTrack?.let {
-                            viewModel.promptImportLyrics(it)
-                            lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
-                        }
-                    },
-                    onPasteLyrics = {
-                        uiState.currentTrack?.let {
-                            viewModel.promptImportLyrics(it)
-                            viewModel.setShowPasteLyricsDialog(true)
-                        }
-                    },
-                    isFavorite = uiState.currentTrack?.let { viewModel.isTrackFavorite(it.id) } ?: false,
-                    onToggleFavorite = {
-                        uiState.currentTrack?.let { viewModel.toggleFavoriteTrack(it.id) }
-                    },
-                    onClose = { viewModel.closeFullPlayer() }
-                )
-            }
-
-            // Full Lyrics View
-            AnimatedVisibility(
-                visible = uiState.showLyricsFullScreen && uiState.currentTrack != null,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it })
-            ) {
-                uiState.currentTrack?.let { currentTrack ->
-                    SyncedLyricsView(
-                        track = currentTrack,
-                        lyrics = uiState.currentLyrics,
-                        activeLyricIndex = uiState.activeLyricIndex,
-                        onSeekTo = { viewModel.seekTo(it) },
-                        onClose = { viewModel.setShowLyricsFullScreen(false) },
-                        onImportLyrics = {
-                            viewModel.promptImportLyrics(currentTrack)
-                            lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
-                        },
-                        onPasteLyrics = {
-                            viewModel.promptImportLyrics(currentTrack)
-                            viewModel.setShowPasteLyricsDialog(true)
-                        }
-                    )
-                }
-            }
-            }
-
             // Hidden Music Vault Overlay (Rendered ONLY after biometric/PIN unlock)
             AnimatedVisibility(
                 visible = uiState.isVaultUnlocked && uiState.isVaultScreenOpen,
@@ -592,12 +496,15 @@ fun MainPlayerScreen(
                     totalQueueCount = uiState.vaultTotalQueueCount,
                     isSleepTimerActive = uiState.isSleepTimerActive,
                     sleepTimerRemainingSeconds = uiState.sleepTimerRemainingSeconds,
+                    isWaitingForTrackEndToSleep = uiState.isWaitingForTrackEndToSleep,
+                    currentDecibels = uiState.currentDecibels,
                     audioProfileMode = uiState.audioProfileMode,
                     loudnessNormalizationActive = uiState.loudnessNormalizationActive,
                     mainLibraryTracks = allTracksList,
                     vaultStatusMessage = uiState.vaultStatusMessage,
                     onClearStatusMessage = { viewModel.clearVaultStatusMessage() },
                     onAddFromStorage = {
+                        viewModel.beginVaultDocumentPicker()
                         vaultFilePickerLauncher.launch(arrayOf("audio/*", "*/*"))
                     },
                     onMoveFromMainLibrary = { track ->
@@ -617,8 +524,123 @@ fun MainPlayerScreen(
                     onReshuffle = { viewModel.reshuffleVault() },
                     onOpenSleepTimer = { viewModel.setShowSleepTimerDialog(true) },
                     onOpenAudioSettings = { viewModel.setShowEqualizerDialog(true) },
+                    onOpenFullPlayer = { viewModel.openFullPlayer() },
                     onLockVault = { viewModel.lockVault() }
                 )
+            }
+
+            val isViewingVault = uiState.isVaultUnlocked && uiState.isVaultScreenOpen
+            val activePlayerTrack = if (isViewingVault) uiState.activeVaultTrack else uiState.currentTrack
+            val activePlayerPlaying = if (isViewingVault) uiState.isVaultPlaying else uiState.isPlaying
+            val activePlayerPositionMs = if (isViewingVault) uiState.vaultPositionMs else uiState.currentPositionMs
+            val activePlayerDurationMs = if (isViewingVault) uiState.vaultDurationMs else uiState.durationMs
+            val activePlayerQueuePos = if (isViewingVault) uiState.vaultQueuePosition else uiState.currentQueuePosition
+            val activePlayerTotalQueue = if (isViewingVault) uiState.vaultTotalQueueCount else uiState.totalQueueCount
+            val activePlayerShuffle = if (isViewingVault) uiState.isVaultShuffleEnabled else uiState.isShuffleEnabled
+
+            // Single Main Full Player Modal Screen (shared across Main Library and Vault)
+            AnimatedVisibility(
+                visible = uiState.isFullPlayerOpen,
+                enter = slideInVertically(initialOffsetY = { it }),
+                exit = slideOutVertically(targetOffsetY = { it })
+            ) {
+                FullPlayerSheet(
+                    track = activePlayerTrack,
+                    isPlaying = activePlayerPlaying,
+                    currentPositionMs = activePlayerPositionMs,
+                    durationMs = activePlayerDurationMs,
+                    orderBadge = activePlayerQueuePos,
+                    totalQueueCount = activePlayerTotalQueue,
+                    isShuffleActive = activePlayerShuffle,
+                    repeatMode = uiState.repeatMode,
+                    currentDecibels = uiState.currentDecibels,
+                    isSleepTimerActive = uiState.isSleepTimerActive,
+                    sleepTimerRemainingSeconds = uiState.sleepTimerRemainingSeconds,
+                    isWaitingForTrackEndToSleep = uiState.isWaitingForTrackEndToSleep,
+                    loudnessNormalizationActive = uiState.loudnessNormalizationActive,
+                    appliedGainDb = uiState.appliedNormalizationGainDb,
+                    audioProfileMode = uiState.audioProfileMode,
+                    truePeakLimiterEnabled = uiState.truePeakLimiterEnabled,
+                    currentLyrics = if (isViewingVault) emptyList() else uiState.currentLyrics,
+                    activeLyricIndex = if (isViewingVault) -1 else uiState.activeLyricIndex,
+                    onTogglePlayPause = {
+                        if (isViewingVault) viewModel.toggleVaultPlayPause() else viewModel.togglePlayPause()
+                    },
+                    onPlayNext = {
+                        if (isViewingVault) viewModel.playVaultNext() else viewModel.playNext()
+                    },
+                    onPlayPrevious = {
+                        if (isViewingVault) viewModel.playVaultPrevious() else viewModel.playPrevious()
+                    },
+                    onSeekTo = { pos ->
+                        if (isViewingVault) viewModel.seekVaultTo(pos) else viewModel.seekTo(pos)
+                    },
+                    onToggleShuffle = {
+                        if (isViewingVault) viewModel.toggleVaultShuffle() else viewModel.toggleShuffle()
+                    },
+                    onReshuffle = {
+                        if (isViewingVault) viewModel.reshuffleVault() else viewModel.reshuffle()
+                    },
+                    onCycleRepeat = { viewModel.cycleRepeatMode() },
+                    onOpenSleepTimer = { viewModel.setShowSleepTimerDialog(true) },
+                    onOpenEqualizer = { viewModel.setShowEqualizerDialog(true) },
+                    onOpenLyrics = { viewModel.setShowLyricsFullScreen(true) },
+                    onImportLyrics = {
+                        activePlayerTrack?.let {
+                            viewModel.promptImportLyrics(it)
+                            lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        }
+                    },
+                    onPasteLyrics = {
+                        activePlayerTrack?.let {
+                            viewModel.promptImportLyrics(it)
+                            viewModel.setShowPasteLyricsDialog(true)
+                        }
+                    },
+                    isFavorite = if (isViewingVault) false else (activePlayerTrack?.let { viewModel.isTrackFavorite(it.id) } ?: false),
+                    onToggleFavorite = if (isViewingVault) null else {
+                        {
+                            activePlayerTrack?.let { viewModel.toggleFavoriteTrack(it.id) }
+                        }
+                    },
+                    onClose = { viewModel.closeFullPlayer() }
+                )
+            }
+
+            // Full Lyrics View
+            AnimatedVisibility(
+                visible = uiState.showLyricsFullScreen && activePlayerTrack != null,
+                enter = slideInVertically(initialOffsetY = { it }),
+                exit = slideOutVertically(targetOffsetY = { it })
+            ) {
+                activePlayerTrack?.let { currentTrack ->
+                    SyncedLyricsView(
+                        track = currentTrack,
+                        lyrics = if (isViewingVault) emptyList() else uiState.currentLyrics,
+                        activeLyricIndex = if (isViewingVault) -1 else uiState.activeLyricIndex,
+                        onSeekTo = { pos ->
+                            if (isViewingVault) viewModel.seekVaultTo(pos) else viewModel.seekTo(pos)
+                        },
+                        onClose = { viewModel.setShowLyricsFullScreen(false) },
+                        onImportLyrics = {
+                            viewModel.promptImportLyrics(currentTrack)
+                            lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        },
+                        onPasteLyrics = {
+                            viewModel.promptImportLyrics(currentTrack)
+                            viewModel.setShowPasteLyricsDialog(true)
+                        }
+                    )
+                }
+            }
+
+            // Hardware Back Button Handling (placed after VaultScreen so FullPlayer/Lyrics close before Vault locks)
+            BackHandler(enabled = uiState.isFullPlayerOpen || uiState.showLyricsFullScreen) {
+                if (uiState.showLyricsFullScreen) {
+                    viewModel.setShowLyricsFullScreen(false)
+                } else if (uiState.isFullPlayerOpen) {
+                    viewModel.closeFullPlayer()
+                }
             }
         }
 
@@ -682,7 +704,6 @@ fun MainPlayerScreen(
                 totalTracksCount = allTracksList.size,
                 onScanDevice = { requestStoragePermissionAndScan() },
                 onPromptDeleteAllTracks = { viewModel.promptDeleteAllTracks() },
-                onEnterRideMode = { viewModel.enterRideMode() },
                 onDismiss = { viewModel.setShowSettingsDialog(false) }
             )
         }
@@ -938,7 +959,12 @@ fun MainPlayerScreen(
 
         // Paste / Edit Lyrics Dialog
         if (uiState.showPasteLyricsDialog) {
-            val targetTrack = uiState.trackToImportLyrics ?: uiState.currentTrack
+            val fallbackTrack = if (uiState.isVaultUnlocked && uiState.isVaultScreenOpen) {
+                uiState.activeVaultTrack
+            } else {
+                uiState.currentTrack
+            }
+            val targetTrack = uiState.trackToImportLyrics ?: fallbackTrack
             if (targetTrack != null) {
                 PasteLyricsDialog(
                     track = targetTrack,

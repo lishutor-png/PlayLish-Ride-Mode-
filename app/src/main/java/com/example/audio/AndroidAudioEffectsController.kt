@@ -23,7 +23,22 @@ class AndroidAudioEffectsController {
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var boundSessionId: Int = -1
 
+    @Volatile
+    var isEffectsEnabled: Boolean = false
+        private set
+
+    fun setEffectsEnabled(enabled: Boolean) {
+        isEffectsEnabled = enabled
+        if (!enabled) {
+            release()
+        }
+    }
+
     fun attachToSession(audioSessionId: Int, config: BalancedPlusDspPipeline.DspConfig) {
+        if (!isEffectsEnabled) {
+            release()
+            return
+        }
         if (audioSessionId <= 0) return
 
         if (boundSessionId != audioSessionId) {
@@ -62,6 +77,10 @@ class AndroidAudioEffectsController {
     }
 
     fun applyConfig(config: BalancedPlusDspPipeline.DspConfig) {
+        if (!isEffectsEnabled) {
+            release()
+            return
+        }
         // 1. Apply 5-band EQ safely
         equalizer?.let { eq ->
             try {

@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,7 +21,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
@@ -53,14 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.model.Playlist
 import com.example.data.model.TrackSortOption
 import com.example.ui.theme.OutfitFontFamily
@@ -123,67 +118,24 @@ fun MinimalistHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            PlayLishBrandLogo(
+                variant = PlayLishLogoVariant.PRIMARY_LOCKUP,
+                iconSize = 40.dp,
+                compactBadge = true,
+                iconModifier = Modifier
+                    .clickable(
+                        interactionSource = logoInteractionSource,
+                        indication = null
+                    ) {
+                        if (logoTripleTapDetector.registerTap()) {
+                            onLogoTripleTap()
+                        }
+                    }
+                    .testTag("app_logo_image"),
                 modifier = Modifier
                     .weight(1f)
                     .padding(end = 6.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_playlish_ride_logo),
-                    contentDescription = "PlayLish Ride Mode Logo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = logoInteractionSource,
-                            indication = null
-                        ) {
-                            if (logoTripleTapDetector.registerTap()) {
-                                onLogoTripleTap()
-                            }
-                        }
-                        .testTag("app_logo_image")
-                )
-
-                Spacer(modifier = Modifier.width(10.dp))
-
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "PLAYLISH",
-                            fontFamily = RajdhaniFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp,
-                            letterSpacing = 0.6.sp,
-                            color = TextWhite,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "RIDE",
-                            fontFamily = RajdhaniFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            color = Color.Black,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(SportOrange)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                    Text(
-                        text = "Your Music, Your Ride.",
-                        fontFamily = OutfitFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.sp,
-                        color = SportOrange,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            )
 
             // Right utility icons (max 4 compact buttons so nothing clips on small screens)
             Row(
@@ -311,76 +263,12 @@ fun MinimalistHeader(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // 2. Ride Mode Quick Launch + Library Quick Actions Row (clean, never cramped)
+        // 2. Library Quick Actions Row (Playlist & Import Music)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Ride Mode Hero Pill
-            Surface(
-                onClick = onEnterRideMode,
-                shape = RoundedCornerShape(12.dp),
-                color = SportOrangeDim,
-                border = BorderStroke(1.dp, SportOrange.copy(alpha = 0.85f)),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("enter_ride_mode_btn")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.DirectionsBike,
-                            contentDescription = "Buka Ride Mode",
-                            tint = SportOrange,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "RIDE MODE",
-                                fontFamily = RajdhaniFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = TextWhite,
-                                letterSpacing = 0.7.sp,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "Atur sebelum berkendara",
-                                fontFamily = OutfitFontFamily,
-                                fontSize = 11.sp,
-                                color = SportOrange,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "BUKA",
-                        fontFamily = RajdhaniFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = Color.Black,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(SportOrange)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
             // Playlist Modal Quick Button
             Surface(
                 onClick = onOpenPlaylistModal,
@@ -391,10 +279,17 @@ fun MinimalistHeader(
                     if (selectedPlaylistId != null) SportOrange else SportCardBorder
                 ),
                 modifier = Modifier
-                    .size(48.dp)
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag("playlist_top_btn")
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
                     if (selectedPlaylistId != null) {
                         BadgedBox(
                             badge = {
@@ -408,7 +303,7 @@ fun MinimalistHeader(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "Daftar Playlist",
                                 tint = SportOrange,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     } else {
@@ -416,9 +311,19 @@ fun MinimalistHeader(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = "Daftar Playlist",
                             tint = TextWhite,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = playlists.find { it.id == selectedPlaylistId }?.name ?: "Playlist",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = if (selectedPlaylistId != null) SportOrange else TextWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -426,18 +331,34 @@ fun MinimalistHeader(
             Surface(
                 onClick = onImportMusic,
                 shape = RoundedCornerShape(12.dp),
-                color = SportCardSurface,
-                border = BorderStroke(1.dp, SportCardBorder),
+                color = SportOrangeDim,
+                border = BorderStroke(1.dp, SportOrange.copy(alpha = 0.7f)),
                 modifier = Modifier
-                    .size(48.dp)
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag("import_music_top_btn")
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Impor Lagu",
                         tint = SportOrange,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "IMPOR LAGU",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = SportOrange,
+                        maxLines = 1
                     )
                 }
             }

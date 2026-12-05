@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -252,39 +251,11 @@ fun SettingsModal(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Balanced Plus: ${userSettings.targetLoudnessLufs.toInt()} LUFS • Limiter ${userSettings.truePeakCeilingDbtp} dBTP",
+                            text = "Mode Audio: ${profileMode.displayName}",
                             fontFamily = RajdhaniFontFamily,
                             fontSize = 11.sp,
                             color = SportCyan
                         )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Button(
-                            onClick = {
-                                onDismiss()
-                                onEnterRideMode()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SportOrange,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().testTag("settings_enter_ride_mode_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.DirectionsBike,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Buka Ride Mode",
-                                fontFamily = RajdhaniFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
                     }
                 }
 

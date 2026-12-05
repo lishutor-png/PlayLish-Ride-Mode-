@@ -62,8 +62,8 @@ data class PlayerUiState(
     val isSleepTimerActive: Boolean = false,
     val sleepTimerRemainingSeconds: Long = 0L,
     val isWaitingForTrackEndToSleep: Boolean = false,
-    val currentDecibels: Float = -12.0f,
-    val effectiveVolumePercent: Int = 75,
+    val currentDecibels: Float = 0.0f,
+    val effectiveVolumePercent: Int = 100,
     val selectedCategory: String = "Semua",
     val searchQuery: String = "",
     val sortQueueByShuffleOrder: Boolean = false,
@@ -76,7 +76,7 @@ data class PlayerUiState(
     val showSettingsDialog: Boolean = false,
     val showLyricsFullScreen: Boolean = false,
     val showSortDialog: Boolean = false,
-    val loudnessNormalizationActive: Boolean = true,
+    val loudnessNormalizationActive: Boolean = false,
     val appliedNormalizationGainDb: Float = 0.0f,
     val trackToDelete: Track? = null,
     val playlistToDelete: Playlist? = null,
@@ -90,11 +90,11 @@ data class PlayerUiState(
     val showPasteLyricsDialog: Boolean = false,
     val showDeleteAllTracksDialog: Boolean = false,
     val isRideModeActive: Boolean = false,
-    val userVolumePercent: Int = 85,
-    val audioProfileMode: AudioProfileMode = AudioProfileMode.BALANCED_PLUS,
-    val vocalClarityEnabled: Boolean = true,
-    val dynamicControlEnabled: Boolean = true,
-    val truePeakLimiterEnabled: Boolean = true,
+    val userVolumePercent: Int = 100,
+    val audioProfileMode: AudioProfileMode = AudioProfileMode.BALANCED,
+    val vocalClarityEnabled: Boolean = false,
+    val dynamicControlEnabled: Boolean = false,
+    val truePeakLimiterEnabled: Boolean = false,
     val isPeakProtected: Boolean = false,
     // Hidden Music Vault State (Isolated from Main Library)
     val showVaultAuthDialog: Boolean = false,
@@ -134,6 +134,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var loadedVaultPositionMs: Long = 0L
     @Volatile
     private var isEnginePlayingVaultTrack: Boolean = false
+    @Volatile
+    private var awaitingVaultDocumentPicker: Boolean = false
 
     fun getOrCreateQueueForTab(tabKey: String): OrderedShuffleQueue {
         return tabShuffleQueues.getOrPut(tabKey) { OrderedShuffleQueue() }
@@ -176,6 +178,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var lastPersistedPositionTickMs: Long = 0L
 
     init {
+        audioEngine.setExtraAudioProcessingEnabled(false)
+        viewModelScope.launch {
+            settingsDataStore.applyOneTimeAudioRecoveryResetIfNeeded()
+        }
         setupMediaCoordinator()
         loadInitialTracks()
         observeSettings()
@@ -441,16 +447,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     customPresetName = settings.equalizerPreset,
                     bassBoostLevel = settings.bassBoostLevel
                 )
+                val extraActive = audioEngine.isExtraAudioProcessingEnabled
                 _uiState.value = _uiState.value.copy(
-                    loudnessNormalizationActive = settings.loudnessNormalizationEnabled,
+                    loudnessNormalizationActive = extraActive && settings.loudnessNormalizationEnabled,
                     audioProfileMode = mode,
-                    vocalClarityEnabled = settings.vocalClarityEnabled,
-                    dynamicControlEnabled = settings.dynamicControlEnabled,
-                    truePeakLimiterEnabled = settings.truePeakLimiterEnabled,
+                    vocalClarityEnabled = extraActive && settings.vocalClarityEnabled,
+                    dynamicControlEnabled = extraActive && settings.dynamicControlEnabled,
+                    truePeakLimiterEnabled = extraActive && settings.truePeakLimiterEnabled,
                     appliedNormalizationGainDb = audioEngine.appliedNormalizationGainDb,
                     isPeakProtected = audioEngine.isPeakProtected,
                     effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
-                    userVolumePercent = audioEngine.currentUserVolumePercent
+                    userVolumePercent = audioEngine.currentUserVolumePercent,
+                    currentDecibels = audioEngine.currentDecibels
                 )
             }
         }
@@ -614,17 +622,21 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onAppBackgrounded() {
         val state = _uiState.value
+        val preserveVaultForPicker = awaitingVaultDocumentPicker && state.isVaultUnlocked
+        val shouldCloseFullPlayer = !preserveVaultForPicker && (state.isVaultScreenOpen || isEnginePlayingVaultTrack)
         if (isEnginePlayingVaultTrack) {
             val livePos = audioEngine.currentPosition.coerceAtLeast(state.vaultPositionMs)
             loadedVaultPositionMs = livePos
             _uiState.value = state.copy(
                 vaultPositionMs = livePos,
-                // Auto-lock Vault immediately when leaving app / locking screen
-                isVaultUnlocked = false,
-                isVaultScreenOpen = false,
-                showVaultAuthDialog = false,
-                vaultAuthError = null,
-                vaultTracks = emptyList()
+                // Auto-lock Vault when leaving app, unless SAF document picker is open for Vault import
+                isVaultUnlocked = if (preserveVaultForPicker) true else false,
+                isVaultScreenOpen = if (preserveVaultForPicker) state.isVaultScreenOpen else false,
+                showVaultAuthDialog = state.showVaultAuthDialog,
+                vaultAuthError = state.vaultAuthError,
+                vaultTracks = if (preserveVaultForPicker) state.vaultTracks else emptyList(),
+                isFullPlayerOpen = if (shouldCloseFullPlayer) false else state.isFullPlayerOpen,
+                showLyricsFullScreen = if (shouldCloseFullPlayer) false else state.showLyricsFullScreen
             )
             persistVaultPlaybackStateAsync()
         } else {
@@ -635,12 +647,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             _uiState.value = state.copy(
                 currentPositionMs = livePos,
-                // Auto-lock Vault immediately when leaving app / locking screen
-                isVaultUnlocked = false,
-                isVaultScreenOpen = false,
-                showVaultAuthDialog = false,
-                vaultAuthError = null,
-                vaultTracks = emptyList()
+                // Auto-lock Vault when leaving app, unless SAF document picker is open for Vault import
+                isVaultUnlocked = if (preserveVaultForPicker) true else false,
+                isVaultScreenOpen = if (preserveVaultForPicker) state.isVaultScreenOpen else false,
+                showVaultAuthDialog = state.showVaultAuthDialog,
+                vaultAuthError = state.vaultAuthError,
+                vaultTracks = if (preserveVaultForPicker) state.vaultTracks else emptyList(),
+                isFullPlayerOpen = if (shouldCloseFullPlayer) false else state.isFullPlayerOpen,
+                showLyricsFullScreen = if (shouldCloseFullPlayer) false else state.showLyricsFullScreen
             )
             persistPlaybackStateAsync()
         }
@@ -648,19 +662,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onAppForegrounded() {
         val state = _uiState.value
+        if (state.isVaultUnlocked) {
+            refreshVaultMediaAvailability()
+        }
         if (isEnginePlayingVaultTrack) {
             val vaultTrack = state.activeVaultTrack ?: findLoadedVaultTrack(loadedVaultCurrentTrackId)
             if (vaultTrack != null && audioEngine.currentTrack?.id == vaultTrack.id) {
                 val enginePlaying = audioEngine.isPreparingOrPlaying
                 val enginePos = audioEngine.currentPosition.coerceAtLeast(state.vaultPositionMs)
                 val engineDur = audioEngine.duration.coerceAtLeast(state.vaultDurationMs)
-                _uiState.value = state.copy(
+                _uiState.value = _uiState.value.copy(
                     isVaultPlaying = enginePlaying,
                     vaultPositionMs = enginePos,
                     vaultDurationMs = engineDur
                 )
             } else if (state.isVaultPlaying && audioEngine.currentTrack == null) {
-                _uiState.value = state.copy(isVaultPlaying = false)
+                _uiState.value = _uiState.value.copy(isVaultPlaying = false)
             }
             return
         }
@@ -1387,14 +1404,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         setUserVolume(_uiState.value.userVolumePercent + deltaPercent)
     }
 
-    // --- Ride Mode ---
+    // --- Single Main Player Enforcement (Ride Mode separate player disabled) ---
 
     fun enterRideMode() {
-        _uiState.value = _uiState.value.copy(
-            isRideModeActive = true,
-            isFullPlayerOpen = false,
-            showLyricsFullScreen = false
-        )
+        _uiState.value = _uiState.value.copy(isRideModeActive = false)
     }
 
     fun exitRideMode() {
@@ -2353,13 +2366,39 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun lockVault() {
-        _uiState.value = _uiState.value.copy(
+        awaitingVaultDocumentPicker = false
+        val state = _uiState.value
+        _uiState.value = state.copy(
             isVaultUnlocked = false,
             isVaultScreenOpen = false,
             showVaultAuthDialog = false,
             vaultAuthError = null,
-            vaultTracks = emptyList()
+            vaultTracks = emptyList(),
+            isFullPlayerOpen = false,
+            showLyricsFullScreen = false
         )
+    }
+
+    fun beginVaultDocumentPicker() {
+        if (_uiState.value.isVaultUnlocked) {
+            awaitingVaultDocumentPicker = true
+        }
+    }
+
+    fun onVaultDocumentPickerResult(uris: List<android.net.Uri>) {
+        val wasAwaiting = awaitingVaultDocumentPicker
+        awaitingVaultDocumentPicker = false
+        if (uris.isEmpty()) return
+        if (_uiState.value.isVaultUnlocked || wasAwaiting) {
+            if (!_uiState.value.isVaultUnlocked) {
+                viewModelScope.launch {
+                    unlockVaultSession()
+                    importVaultAudioFiles(uris)
+                }
+            } else {
+                importVaultAudioFiles(uris)
+            }
+        }
     }
 
     fun refreshVaultMediaAvailability() {

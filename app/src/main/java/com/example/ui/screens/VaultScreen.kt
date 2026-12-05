@@ -34,12 +34,8 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,8 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,6 +64,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.Track
+import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.PlayLishBrandLogo
+import com.example.ui.components.PlayLishLogoVariant
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.RajdhaniFontFamily
 import com.example.ui.theme.SportCardBorder
@@ -96,6 +93,8 @@ fun VaultScreen(
     totalQueueCount: Int,
     isSleepTimerActive: Boolean,
     sleepTimerRemainingSeconds: Long,
+    isWaitingForTrackEndToSleep: Boolean = false,
+    currentDecibels: Float = 0.0f,
     audioProfileMode: AudioProfileMode,
     loudnessNormalizationActive: Boolean,
     mainLibraryTracks: List<Track>,
@@ -113,6 +112,7 @@ fun VaultScreen(
     onReshuffle: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenAudioSettings: () -> Unit,
+    onOpenFullPlayer: () -> Unit = {},
     onLockVault: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -154,7 +154,15 @@ fun VaultScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+
+                PlayLishBrandLogo(
+                    variant = PlayLishLogoVariant.ROUNDED_ICON,
+                    iconSize = 34.dp,
+                    iconModifier = Modifier.testTag("vault_brand_logo")
+                )
+
+                Spacer(modifier = Modifier.width(10.dp))
 
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -162,14 +170,14 @@ fun VaultScreen(
                             imageVector = Icons.Default.Lock,
                             contentDescription = null,
                             tint = SportOrange,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "HIDDEN MUSIC VAULT",
                             fontFamily = RajdhaniFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             letterSpacing = 0.8.sp,
                             color = TextWhite,
                             maxLines = 1
@@ -347,16 +355,14 @@ fun VaultScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(SportOrangeDim),
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF0D0E12)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = SportOrange,
-                            modifier = Modifier.size(30.dp)
+                        PlayLishBrandLogo(
+                            variant = PlayLishLogoVariant.SYMBOL_ONLY,
+                            iconSize = 44.dp
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
@@ -433,150 +439,30 @@ fun VaultScreen(
             }
         }
 
-        // Dedicated Vault Mini/Playback Control Deck (Shared Single Audio Engine)
+        // Unified Single Main Player (MiniPlayerBar -> expands into FullPlayerSheet)
         if (activeTrack != null) {
-            Surface(
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                color = SportCardSurface,
-                border = BorderStroke(1.dp, SportCardBorder),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("vault_player_deck")
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        VaultCoverThumbnail(
-                            albumArtUri = activeTrack.albumArtUri,
-                            sizeDp = 44
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeTrack.title,
-                                fontFamily = RajdhaniFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = TextWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = activeTrack.artist,
-                                fontFamily = OutfitFontFamily,
-                                fontSize = 12.sp,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (isSleepTimerActive) {
-                            val mins = sleepTimerRemainingSeconds / 60
-                            val secs = sleepTimerRemainingSeconds % 60
-                            Text(
-                                text = "%02d:%02d".format(mins, secs),
-                                fontFamily = RajdhaniFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = SportOrange
-                            )
-                        }
-                    }
-
-                    val safeDuration = durationMs.coerceAtLeast(activeTrack.durationMs).coerceAtLeast(1L)
-                    Slider(
-                        value = positionMs.coerceIn(0L, safeDuration).toFloat(),
-                        onValueChange = { onSeekTo(it.toLong()) },
-                        valueRange = 0f..safeDuration.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = SportOrange,
-                            activeTrackColor = SportOrange,
-                            inactiveTrackColor = SportCardSurfaceVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vault_scrubber")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = formatVaultDuration(positionMs),
-                            fontFamily = OutfitFontFamily,
-                            fontSize = 11.sp,
-                            color = TextMuted
-                        )
-                        Text(
-                            text = formatVaultDuration(safeDuration),
-                            fontFamily = OutfitFontFamily,
-                            fontSize = 11.sp,
-                            color = TextMuted
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onPlayPrevious,
-                            modifier = Modifier
-                                .size(52.dp)
-                                .testTag("vault_prev_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SkipPrevious,
-                                contentDescription = "Lagu Vault Sebelumnya",
-                                tint = TextWhite,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-
-                        Surface(
-                            onClick = onTogglePlayPause,
-                            shape = CircleShape,
-                            color = SportOrange,
-                            contentColor = Color.Black,
-                            modifier = Modifier
-                                .size(62.dp)
-                                .testTag("vault_play_pause_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isPlaying) "Jeda Vault" else "Putar Vault",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = onPlayNext,
-                            modifier = Modifier
-                                .size(52.dp)
-                                .testTag("vault_next_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SkipNext,
-                                contentDescription = "Lagu Vault Selanjutnya",
-                                tint = TextWhite,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                    }
-                }
+                MiniPlayerBar(
+                    currentTrack = activeTrack,
+                    isPlaying = isPlaying,
+                    currentPositionMs = positionMs,
+                    durationMs = durationMs,
+                    orderBadge = queuePosition,
+                    isShuffleActive = isShuffleEnabled,
+                    isSleepTimerActive = isSleepTimerActive,
+                    sleepTimerSecondsRemaining = sleepTimerRemainingSeconds,
+                    isWaitingForTrackEndToSleep = isWaitingForTrackEndToSleep,
+                    currentDecibels = currentDecibels,
+                    isFavorite = false,
+                    onFavoriteToggle = null,
+                    onTogglePlayPause = onTogglePlayPause,
+                    onPlayNext = onPlayNext,
+                    onBarClick = onOpenFullPlayer
+                )
             }
         }
     }

@@ -4,6 +4,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -174,22 +175,34 @@ fun VaultAuthDialog(
                     .padding(20.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(SportOrangeDim),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.BottomEnd,
+                    modifier = Modifier.size(62.dp)
                 ) {
-                    Icon(
-                        imageVector = if (!usePinFallback && biometricAvailable) {
-                            Icons.Default.Fingerprint
-                        } else {
-                            Icons.Default.Lock
-                        },
-                        contentDescription = "Keamanan Music Vault",
-                        tint = SportOrange,
-                        modifier = Modifier.size(28.dp)
+                    PlayLishBrandLogo(
+                        variant = PlayLishLogoVariant.ROUNDED_ICON,
+                        iconSize = 56.dp,
+                        iconModifier = Modifier.testTag("vault_auth_brand_logo"),
+                        modifier = Modifier.align(Alignment.Center)
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(SportOrange)
+                            .border(2.dp, SportCardSurface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (!usePinFallback && biometricAvailable) {
+                                Icons.Default.Fingerprint
+                            } else {
+                                Icons.Default.Lock
+                            },
+                            contentDescription = "Keamanan Music Vault",
+                            tint = Color.Black,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))

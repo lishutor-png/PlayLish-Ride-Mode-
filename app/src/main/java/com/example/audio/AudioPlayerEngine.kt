@@ -55,23 +55,29 @@ class AudioPlayerEngine(
     @Volatile
     private var currentPositionMillis: Long = 0L
 
-    // Volume Factors
-    private var userVolume: Float = 0.85f               // 0.0 to 1.0
-    private var hearingSafetyCap: Float = 0.75f         // Max ceiling if hearing safety is enabled
-    private var isHearingSafetyActive: Boolean = true
+    // Volume Factors (restored to normal unattenuated defaults)
+    private var userVolume: Float = 1.0f                // 0.0 to 1.0 (default full user volume)
+    private var hearingSafetyCap: Float = 1.0f          // Max ceiling if hearing safety is enabled
+    private var isHearingSafetyActive: Boolean = false
     @Volatile
     private var sleepFadeMultiplier: Float = 1.0f       // For sleep timer gradual fade-out
     @Volatile
     private var playbackFadeMultiplier: Float = 1.0f    // For smooth anti-pop Fade-In on play/resume
 
-    // Balanced Plus Audio Engine Config (LUFS Normalization + True Peak + Vocal Clarity + Dynamic Control)
-    private var isLoudnessNormalizationActive: Boolean = true
+    // Temporarily disable newly added extra DSP/AudioFX/normalization during audio recovery
+    @Volatile
+    var isExtraAudioProcessingEnabled: Boolean = false
+        private set
+
+    // Balanced Plus Audio Engine Config (bypassed while isExtraAudioProcessingEnabled == false)
+    private var isLoudnessNormalizationActive: Boolean = false
     private var targetLoudnessLufs: Float = LoudnessAnalyzer.REFERENCE_LUFS // -16.0 LUFS
     private var dspConfig: BalancedPlusDspPipeline.DspConfig = BalancedPlusDspPipeline.buildSafeConfig(
-        profileMode = AudioProfileMode.BALANCED_PLUS,
-        vocalClarityEnabled = true,
-        dynamicControlEnabled = true,
-        truePeakLimiterEnabled = true
+        profileMode = AudioProfileMode.BALANCED,
+        vocalClarityEnabled = false,
+        dynamicControlEnabled = false,
+        truePeakLimiterEnabled = false,
+        bassBoostLevel = 0
     )
 
     @Volatile
@@ -94,14 +100,49 @@ class AudioPlayerEngine(
 
     val normalizationMultiplier: Float
         get() {
+            if (!isExtraAudioProcessingEnabled || !isLoudnessNormalizationActive) {
+                appliedNormalizationGainDb = 0.0f
+                isPeakProtected = false
+                targetNormMultiplier = 1.0f
+                smoothedNormMultiplier = 1.0f
+                return 1.0f
+            }
             val staging = recalculateGainStaging()
-            return if (isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f
+            return staging.linearMultiplier
         }
 
+    fun setExtraAudioProcessingEnabled(enabled: Boolean) {
+        isExtraAudioProcessingEnabled = enabled
+        audioEffectsController.setEffectsEnabled(enabled)
+        if (!enabled) {
+            normRampJob?.cancel()
+            appliedNormalizationGainDb = 0.0f
+            isPeakProtected = false
+            smoothedNormMultiplier = 1.0f
+            targetNormMultiplier = 1.0f
+        } else {
+            recalculateGainStaging()
+        }
+        applyVolume()
+    }
+
     private fun recalculateGainStaging(): BalancedPlusDspPipeline.GainStagingResult {
+        if (!isExtraAudioProcessingEnabled || !isLoudnessNormalizationActive) {
+            appliedNormalizationGainDb = 0.0f
+            isPeakProtected = false
+            predictedTruePeakDbtp = currentPlayingTrack?.truePeakDbtp ?: BalancedPlusDspPipeline.TRUE_PEAK_CEILING_DBTP
+            targetNormMultiplier = 1.0f
+            smoothedNormMultiplier = 1.0f
+            return BalancedPlusDspPipeline.GainStagingResult(
+                appliedGainDb = 0.0f,
+                linearMultiplier = 1.0f,
+                peakProtected = false,
+                predictedTruePeakDbtp = predictedTruePeakDbtp
+            )
+        }
         val track = currentPlayingTrack
         val staging = BalancedPlusDspPipeline.computeSafeGainStaging(
-            normalizationEnabled = isLoudnessNormalizationActive,
+            normalizationEnabled = true,
             targetLufs = targetLoudnessLufs,
             integratedLufs = track?.integratedLufs,
             legacyReplayGainDb = track?.replayGainDb ?: 0.0f,
@@ -150,14 +191,15 @@ class AudioPlayerEngine(
 
     val effectiveVolume: Float
         get() {
+            val ceiling = userVolume.coerceIn(0.0f, 1.0f)
             val base = if (isHearingSafetyActive) {
-                userVolume.coerceAtMost(hearingSafetyCap)
+                ceiling.coerceAtMost(hearingSafetyCap)
             } else {
-                userVolume
+                ceiling
             }
-            val norm = if (isLoudnessNormalizationActive) smoothedNormMultiplier else 1.0f
-            // Also enforce safe ceiling when norm boosts slightly so MediaPlayer stays <= 1.0f
-            return (base * norm * playbackFadeMultiplier * sleepFadeMultiplier).coerceIn(0.0f, 1.0f)
+            val norm = if (isExtraAudioProcessingEnabled && isLoudnessNormalizationActive) smoothedNormMultiplier else 1.0f
+            // Never exceed user-set volume or 1.0f; compose fade-in/fade-out cleanly
+            return (base * norm * playbackFadeMultiplier * sleepFadeMultiplier).coerceIn(0.0f, ceiling)
         }
 
     val currentDecibels: Float
@@ -285,9 +327,13 @@ class AudioPlayerEngine(
                     hasError = false
                     recoveryAttempted = false
 
-                    try {
-                        audioEffectsController.attachToSession(mp.audioSessionId, dspConfig)
-                    } catch (_: Throwable) {}
+                    if (isExtraAudioProcessingEnabled) {
+                        try {
+                            audioEffectsController.attachToSession(mp.audioSessionId, dspConfig)
+                        } catch (_: Throwable) {}
+                    } else {
+                        audioEffectsController.release()
+                    }
 
                     val targetPos = currentPositionMillis
                     if (targetPos > 0L) {
@@ -426,9 +472,8 @@ class AudioPlayerEngine(
             .build()
 
         synthTrack = trackOut
-        try {
-            audioEffectsController.attachToSession(trackOut.audioSessionId, dspConfig)
-        } catch (_: Throwable) {}
+        // Do NOT attach HAL AudioFX to synthTrack; avoids double processing and volume loss
+        audioEffectsController.release()
 
         synthTrack?.play()
         isCurrentlyPlaying = true
@@ -474,7 +519,9 @@ class AudioPlayerEngine(
                 val subFreq = baseFreq / 2.0
 
                 val vol = effectiveVolume
-                synthDspProcessor.configure(dspConfig, vol)
+                if (isExtraAudioProcessingEnabled) {
+                    synthDspProcessor.configure(dspConfig, vol)
+                }
 
                 for (i in 0 until chunkSamples) {
                     val t = (phase + i) / sampleRate
@@ -483,12 +530,20 @@ class AudioPlayerEngine(
                     val sampleSub = sin(2.0 * Math.PI * subFreq * t) * 0.2
                     val lfo = (sin(2.0 * Math.PI * 0.5 * t) + 1.0) * 0.5
                     val raw = ((sample1 + sample2 + sampleSub) * (0.6 + 0.4 * lfo)).toFloat()
-                    floatStereo[i * 2] = raw
-                    floatStereo[i * 2 + 1] = raw
+                    if (isExtraAudioProcessingEnabled) {
+                        floatStereo[i * 2] = raw
+                        floatStereo[i * 2 + 1] = raw
+                    } else {
+                        // Direct clean normal audio path with safe anti-clipping bound (<= 0.98f)
+                        val clean = (raw * vol).coerceIn(-0.98f, 0.98f)
+                        floatStereo[i * 2] = clean
+                        floatStereo[i * 2 + 1] = clean
+                    }
                 }
 
-                // Process through Balanced Plus DSP Pipeline (EQ + Dynamic Control + -1 dBTP Limiter)
-                synthDspProcessor.processStereoInterleaved(floatStereo, chunkSamples)
+                if (isExtraAudioProcessingEnabled) {
+                    synthDspProcessor.processStereoInterleaved(floatStereo, chunkSamples)
+                }
 
                 for (i in 0 until chunkSamples * 2) {
                     pcmBuffer[i] = (floatStereo[i] * 32767.0f).coerceIn(-32768f, 32767f).toInt().toShort()
@@ -657,11 +712,11 @@ class AudioPlayerEngine(
     }
 
     fun setLoudnessNormalization(enabled: Boolean, targetLufs: Float) {
-        isLoudnessNormalizationActive = enabled
+        isLoudnessNormalizationActive = enabled && isExtraAudioProcessingEnabled
         targetLoudnessLufs = targetLufs
         val staging = recalculateGainStaging()
         rampNormalizationMultiplier(
-            target = if (enabled) staging.linearMultiplier else 1.0f,
+            target = if (isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f,
             durationMs = 120L
         )
     }
@@ -672,7 +727,7 @@ class AudioPlayerEngine(
         dynamicControlEnabled: Boolean,
         truePeakLimiterEnabled: Boolean,
         customPresetName: String? = null,
-        bassBoostLevel: Int = 200
+        bassBoostLevel: Int = 0
     ) {
         dspConfig = BalancedPlusDspPipeline.buildSafeConfig(
             profileMode = profileMode,
@@ -682,10 +737,14 @@ class AudioPlayerEngine(
             customPresetName = customPresetName,
             bassBoostLevel = bassBoostLevel
         )
-        audioEffectsController.applyConfig(dspConfig)
+        if (isExtraAudioProcessingEnabled) {
+            audioEffectsController.applyConfig(dspConfig)
+        } else {
+            audioEffectsController.release()
+        }
         val staging = recalculateGainStaging()
         rampNormalizationMultiplier(
-            target = if (isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f,
+            target = if (isExtraAudioProcessingEnabled && isLoudnessNormalizationActive) staging.linearMultiplier else 1.0f,
             durationMs = 100L
         )
     }
