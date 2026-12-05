@@ -13,10 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +55,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.LyricLine
+import com.example.data.model.LyricsParser
 import com.example.data.model.Track
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.RajdhaniFontFamily
@@ -706,159 +712,233 @@ fun FullPlayerSheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 8. Mini Lyrics Window & Full Lyrics Trigger
+                // 8. Enlarged Responsive Multi-Line Lyrics Panel & Full Lyrics Trigger
+                val hasSyncedLyrics = remember(currentLyrics) { LyricsParser.isSynced(currentLyrics) }
+                val miniLyricsListState = rememberLazyListState()
+                LaunchedEffect(activeLyricIndex, hasSyncedLyrics, track.id) {
+                    if (hasSyncedLyrics && activeLyricIndex in currentLyrics.indices) {
+                        miniLyricsListState.animateScrollToItem(
+                            index = (activeLyricIndex - 1).coerceAtLeast(0)
+                        )
+                    } else if (!hasSyncedLyrics && currentLyrics.isNotEmpty()) {
+                        miniLyricsListState.scrollToItem(0)
+                    }
+                }
+
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SportCardSurface,
-                    border = BorderStroke(1.dp, SportCardBorder),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF12141B),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (currentLyrics.isNotEmpty()) SportOrange.copy(alpha = 0.35f) else SportCardBorder
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { onOpenLyrics() }
                         .testTag("mini_lyrics_window")
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.FormatQuote,
                                     contentDescription = null,
                                     tint = SportOrange,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "LIRIK BERJALAN",
-                                    fontFamily = RajdhaniFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = SportOrange,
-                                    letterSpacing = 0.8.sp
-                                )
+                                Column {
+                                    Text(
+                                        text = when {
+                                            currentLyrics.isEmpty() -> "LIRIK LAGU"
+                                            hasSyncedLyrics -> "LIRIK TERSINKRONISASI"
+                                            else -> "LIRIK LAGU (STATIS)"
+                                        },
+                                        fontFamily = RajdhaniFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = SportOrange,
+                                        letterSpacing = 0.8.sp,
+                                        maxLines = 1
+                                    )
+                                    if (currentLyrics.isNotEmpty() && !hasSyncedLyrics) {
+                                        Text(
+                                            text = "Teks lirik biasa tanpa timestamp",
+                                            fontFamily = OutfitFontFamily,
+                                            fontSize = 11.sp,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(SportOrangeDim)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
                                     .testTag("view_lyrics_btn")
                             ) {
                                 Text(
                                     text = "Layar Penuh",
                                     fontFamily = RajdhaniFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = SportOrange
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
+                                    contentDescription = "Buka Lirik Layar Penuh",
                                     tint = SportOrange,
-                                    modifier = Modifier.size(11.dp)
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
 
                         if (currentLyrics.isNotEmpty()) {
-                            val activeLine = currentLyrics.getOrNull(activeLyricIndex)
-                            val nextLine = currentLyrics.getOrNull(activeLyricIndex + 1)
-                            val prevLine = if (activeLyricIndex > 0) currentLyrics.getOrNull(activeLyricIndex - 1) else null
+                            val panelHeight = if (isCompactHeight) 220.dp else 290.dp
+                            LazyColumn(
+                                state = miniLyricsListState,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(panelHeight)
+                                    .testTag("full_player_lyrics_list")
+                            ) {
+                                itemsIndexed(currentLyrics) { index, line ->
+                                    val isActive = hasSyncedLyrics && index == activeLyricIndex
+                                    val lineColor = when {
+                                        !hasSyncedLyrics -> Color(0xFFF3F4F6)
+                                        isActive -> SportOrange
+                                        index < activeLyricIndex -> TextMuted.copy(alpha = 0.72f)
+                                        else -> Color(0xFFD1D5DB)
+                                    }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                if (prevLine != null) {
-                                    Text(
-                                        text = prevLine.text,
-                                        fontFamily = OutfitFontFamily,
-                                        fontSize = 12.sp,
-                                        color = TextMuted.copy(alpha = 0.5f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = activeLine?.text ?: "•••",
-                                    fontFamily = OutfitFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    lineHeight = 20.sp,
-                                    color = SportOrange,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (nextLine != null) {
-                                    Text(
-                                        text = nextLine.text,
-                                        fontFamily = OutfitFontFamily,
-                                        fontSize = 12.sp,
-                                        color = TextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (isActive) {
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(SportOrangeDim.copy(alpha = 0.65f))
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                } else {
+                                                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                }
+                                            )
+                                    ) {
+                                        if (isActive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 8.dp)
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(SportOrange)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            text = line.text,
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = if (isActive) 18.sp else 16.sp,
+                                            lineHeight = if (isActive) 26.sp else 24.sp,
+                                            color = lineColor,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         } else {
-                            Column {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                            ) {
                                 Text(
-                                    text = "Lirik belum terdeteksi untuk lagu ini.",
+                                    text = "Lirik tidak tersedia untuk lagu ini.",
                                     fontFamily = OutfitFontFamily,
-                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    color = Color(0xFFD1D5DB)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Pilih file .LRC / .TXT atau tempel teks lirik langsung.",
+                                    fontFamily = OutfitFontFamily,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
                                     color = TextMuted
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = SportOrangeDim,
-                                        modifier = Modifier.clickable { onImportLyrics() }
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clickable { onImportLyrics() }
+                                            .testTag("full_player_import_lyrics_btn")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Add,
                                                 contentDescription = null,
                                                 tint = SportOrange,
-                                                modifier = Modifier.size(13.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = "Pilih File .LRC",
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp,
+                                                fontSize = 13.sp,
                                                 color = SportOrange
                                             )
                                         }
                                     }
 
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         color = SportCardSurfaceVariant,
                                         border = BorderStroke(1.dp, SportCardBorder),
-                                        modifier = Modifier.clickable { onPasteLyrics() }
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clickable { onPasteLyrics() }
+                                            .testTag("full_player_paste_lyrics_btn")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Tempel Teks Lirik",
+                                                text = "Tempel Lirik",
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp,
+                                                fontSize = 13.sp,
                                                 color = TextWhite
                                             )
                                         }

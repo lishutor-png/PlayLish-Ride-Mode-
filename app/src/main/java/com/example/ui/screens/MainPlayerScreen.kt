@@ -151,7 +151,9 @@ fun MainPlayerScreen(
     val lyricsFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let {
+        if (uri == null) {
+            viewModel.onVaultDocumentPickerCancelled()
+        } else {
             val activeFallbackTrack = if (uiState.isVaultUnlocked && uiState.isVaultScreenOpen) {
                 uiState.activeVaultTrack
             } else {
@@ -159,7 +161,9 @@ fun MainPlayerScreen(
             }
             val targetTrack = uiState.trackToImportLyrics ?: activeFallbackTrack
             if (targetTrack != null) {
-                viewModel.importLyricsFromUri(targetTrack.id, it)
+                viewModel.importLyricsFromUri(targetTrack.id, uri)
+            } else {
+                viewModel.onVaultDocumentPickerCancelled()
             }
         }
     }
@@ -561,8 +565,8 @@ fun MainPlayerScreen(
                     appliedGainDb = uiState.appliedNormalizationGainDb,
                     audioProfileMode = uiState.audioProfileMode,
                     truePeakLimiterEnabled = uiState.truePeakLimiterEnabled,
-                    currentLyrics = if (isViewingVault) emptyList() else uiState.currentLyrics,
-                    activeLyricIndex = if (isViewingVault) -1 else uiState.activeLyricIndex,
+                    currentLyrics = if (isViewingVault) uiState.vaultLyrics else uiState.currentLyrics,
+                    activeLyricIndex = if (isViewingVault) uiState.vaultActiveLyricIndex else uiState.activeLyricIndex,
                     onTogglePlayPause = {
                         if (isViewingVault) viewModel.toggleVaultPlayPause() else viewModel.togglePlayPause()
                     },
@@ -588,6 +592,9 @@ fun MainPlayerScreen(
                     onImportLyrics = {
                         activePlayerTrack?.let {
                             viewModel.promptImportLyrics(it)
+                            if (isViewingVault) {
+                                viewModel.beginVaultDocumentPicker()
+                            }
                             lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                         }
                     },
@@ -616,14 +623,17 @@ fun MainPlayerScreen(
                 activePlayerTrack?.let { currentTrack ->
                     SyncedLyricsView(
                         track = currentTrack,
-                        lyrics = if (isViewingVault) emptyList() else uiState.currentLyrics,
-                        activeLyricIndex = if (isViewingVault) -1 else uiState.activeLyricIndex,
+                        lyrics = if (isViewingVault) uiState.vaultLyrics else uiState.currentLyrics,
+                        activeLyricIndex = if (isViewingVault) uiState.vaultActiveLyricIndex else uiState.activeLyricIndex,
                         onSeekTo = { pos ->
                             if (isViewingVault) viewModel.seekVaultTo(pos) else viewModel.seekTo(pos)
                         },
                         onClose = { viewModel.setShowLyricsFullScreen(false) },
                         onImportLyrics = {
                             viewModel.promptImportLyrics(currentTrack)
+                            if (isViewingVault) {
+                                viewModel.beginVaultDocumentPicker()
+                            }
                             lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                         },
                         onPasteLyrics = {

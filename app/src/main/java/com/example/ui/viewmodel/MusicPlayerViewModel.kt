@@ -108,6 +108,8 @@ data class PlayerUiState(
     val activeVaultTrack: Track? = null,
     val vaultPositionMs: Long = 0L,
     val vaultDurationMs: Long = 0L,
+    val vaultLyrics: List<LyricLine> = emptyList(),
+    val vaultActiveLyricIndex: Int = -1,
     val isVaultShuffleEnabled: Boolean = false,
     val vaultShuffleOrderMap: Map<String, Int> = emptyMap(),
     val vaultQueuePosition: Int = 1,
@@ -488,11 +490,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
                     if (isEnginePlayingVaultTrack) {
                         loadedVaultPositionMs = pos
+                        val vLyrics = _uiState.value.vaultLyrics
+                        val vActiveLyric = LyricsParser.findActiveIndex(vLyrics, pos)
                         _uiState.value = _uiState.value.copy(
                             vaultPositionMs = pos,
                             vaultDurationMs = dur,
                             isVaultPlaying = true,
                             isPlaying = false,
+                            vaultActiveLyricIndex = vActiveLyric,
                             currentDecibels = audioEngine.currentDecibels,
                             effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
                             appliedNormalizationGainDb = audioEngine.appliedNormalizationGainDb,
@@ -635,6 +640,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 showVaultAuthDialog = state.showVaultAuthDialog,
                 vaultAuthError = state.vaultAuthError,
                 vaultTracks = if (preserveVaultForPicker) state.vaultTracks else emptyList(),
+                vaultLyrics = if (preserveVaultForPicker) state.vaultLyrics else emptyList(),
+                vaultActiveLyricIndex = if (preserveVaultForPicker) state.vaultActiveLyricIndex else -1,
                 isFullPlayerOpen = if (shouldCloseFullPlayer) false else state.isFullPlayerOpen,
                 showLyricsFullScreen = if (shouldCloseFullPlayer) false else state.showLyricsFullScreen
             )
@@ -653,6 +660,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 showVaultAuthDialog = state.showVaultAuthDialog,
                 vaultAuthError = state.vaultAuthError,
                 vaultTracks = if (preserveVaultForPicker) state.vaultTracks else emptyList(),
+                vaultLyrics = if (preserveVaultForPicker) state.vaultLyrics else emptyList(),
+                vaultActiveLyricIndex = if (preserveVaultForPicker) state.vaultActiveLyricIndex else -1,
                 isFullPlayerOpen = if (shouldCloseFullPlayer) false else state.isFullPlayerOpen,
                 showLyricsFullScreen = if (shouldCloseFullPlayer) false else state.showLyricsFullScreen
             )
@@ -1020,7 +1029,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         audioEngine.seekTo(positionMs)
-        _uiState.value = _uiState.value.copy(currentPositionMs = positionMs)
+        val activeLyric = LyricsParser.findActiveIndex(_uiState.value.currentLyrics, positionMs)
+        _uiState.value = _uiState.value.copy(
+            currentPositionMs = positionMs,
+            activeLyricIndex = activeLyric
+        )
         MusicPlaybackCoordinator.updatePlaybackState(
             context = getApplication(),
             track = _uiState.value.currentTrack,
@@ -2017,48 +2030,89 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun importLyricsFromUri(trackId: String, uri: android.net.Uri) {
+        awaitingVaultDocumentPicker = false
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val isVaultTarget = loadedVaultTracks.any { it.id == trackId } ||
+                _uiState.value.activeVaultTrack?.id == trackId
             try {
                 val content = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                if (content.isNotBlank()) {
-                    updateTrackLyrics(trackId, content)
-                    _uiState.value = _uiState.value.copy(
-                        importStatusMessage = "Berhasil memuat lirik untuk lagu!",
-                        trackToImportLyrics = null
-                    )
-                } else {
-                    _uiState.value = _uiState.value.copy(
-                        importStatusMessage = "File lirik kosong atau tidak terbaca."
-                    )
+                withContext(Dispatchers.Main.immediate) {
+                    if (content.isNotBlank()) {
+                        updateTrackLyrics(trackId, content)
+                        _uiState.value = _uiState.value.copy(
+                            importStatusMessage = if (isVaultTarget) null else "Berhasil memuat lirik untuk lagu!",
+                            vaultStatusMessage = if (isVaultTarget) "Berhasil memuat lirik untuk lagu di Vault!" else _uiState.value.vaultStatusMessage,
+                            trackToImportLyrics = null
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            importStatusMessage = if (isVaultTarget) null else "File lirik kosong atau tidak terbaca.",
+                            vaultStatusMessage = if (isVaultTarget) "File lirik kosong atau tidak terbaca." else _uiState.value.vaultStatusMessage
+                        )
+                    }
                 }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(
-                    importStatusMessage = "Gagal membaca file lirik: ${e.localizedMessage}"
-                )
+                withContext(Dispatchers.Main.immediate) {
+                    val errMsg = "Gagal membaca file lirik: ${e.localizedMessage}"
+                    _uiState.value = _uiState.value.copy(
+                        importStatusMessage = if (isVaultTarget) null else errMsg,
+                        vaultStatusMessage = if (isVaultTarget) errMsg else _uiState.value.vaultStatusMessage
+                    )
+                }
             }
         }
     }
 
     fun updateTrackLyrics(trackId: String, rawLyrics: String) {
-        val updatedTracks = _allTracks.value.map { track ->
-            if (track.id == trackId) {
-                track.copy(rawLyrics = rawLyrics)
-            } else track
-        }
-        _allTracks.value = updatedTracks
+        val inMainLibrary = _allTracks.value.any { it.id == trackId }
+        if (inMainLibrary) {
+            val updatedTracks = _allTracks.value.map { track ->
+                if (track.id == trackId) track.copy(rawLyrics = rawLyrics) else track
+            }
+            _allTracks.value = updatedTracks
 
-        val current = _uiState.value.currentTrack
-        if (current?.id == trackId) {
-            val parsed = LyricsParser.parse(rawLyrics)
+            val current = _uiState.value.currentTrack
+            if (current?.id == trackId) {
+                val parsed = LyricsParser.parse(rawLyrics)
+                _uiState.value = _uiState.value.copy(
+                    currentTrack = current.copy(rawLyrics = rawLyrics),
+                    currentLyrics = parsed,
+                    activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                )
+            }
+
+            viewModelScope.launch {
+                repository.saveTracks(updatedTracks)
+            }
+        }
+
+        val inVault = loadedVaultTracks.any { it.id == trackId } ||
+            _uiState.value.activeVaultTrack?.id == trackId
+        if (inVault) {
+            val updatedVault = loadedVaultTracks.map { track ->
+                if (track.id == trackId) track.copy(rawLyrics = rawLyrics) else track
+            }
+            loadedVaultTracks = updatedVault
+
+            val currentVault = _uiState.value.activeVaultTrack
+            val isCurrentVaultTrack = currentVault?.id == trackId || loadedVaultCurrentTrackId == trackId
+            val parsedVaultLyrics = if (isCurrentVaultTrack) LyricsParser.parse(rawLyrics) else _uiState.value.vaultLyrics
+            val updatedVaultPos = _uiState.value.vaultPositionMs
+
             _uiState.value = _uiState.value.copy(
-                currentTrack = current.copy(rawLyrics = rawLyrics),
-                currentLyrics = parsed,
-                activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                vaultTracks = if (_uiState.value.isVaultUnlocked) updatedVault else _uiState.value.vaultTracks,
+                activeVaultTrack = if (currentVault?.id == trackId) currentVault.copy(rawLyrics = rawLyrics) else currentVault,
+                vaultLyrics = parsedVaultLyrics,
+                vaultActiveLyricIndex = if (isCurrentVaultTrack) {
+                    LyricsParser.findActiveIndex(parsedVaultLyrics, updatedVaultPos)
+                } else {
+                    _uiState.value.vaultActiveLyricIndex
+                }
             )
-        }
 
-        viewModelScope.launch {
-            repository.saveTracks(updatedTracks)
+            viewModelScope.launch {
+                vaultStorage.saveVaultTracks(updatedVault)
+            }
         }
     }
 
@@ -2340,6 +2394,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (idx != -1) idx + 1 else 1
         }
 
+        val initialVaultPos = if (isEnginePlayingVaultTrack) {
+            _uiState.value.vaultPositionMs
+        } else {
+            loadedVaultPositionMs
+        }
+        val parsedVaultLyrics = LyricsParser.parse(currentVaultTrack?.rawLyrics)
+        val initialVaultLyricIndex = LyricsParser.findActiveIndex(parsedVaultLyrics, initialVaultPos)
+
         _uiState.value = _uiState.value.copy(
             showVaultAuthDialog = false,
             vaultAuthError = null,
@@ -2353,11 +2415,9 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } else {
                 currentVaultTrack?.durationMs ?: 0L
             },
-            vaultPositionMs = if (isEnginePlayingVaultTrack) {
-                _uiState.value.vaultPositionMs
-            } else {
-                loadedVaultPositionMs
-            },
+            vaultPositionMs = initialVaultPos,
+            vaultLyrics = parsedVaultLyrics,
+            vaultActiveLyricIndex = initialVaultLyricIndex,
             isVaultShuffleEnabled = vaultQueue.isShuffleActive,
             vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
             vaultQueuePosition = queuePos,
@@ -2374,6 +2434,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             showVaultAuthDialog = false,
             vaultAuthError = null,
             vaultTracks = emptyList(),
+            vaultLyrics = emptyList(),
+            vaultActiveLyricIndex = -1,
             isFullPlayerOpen = false,
             showLyricsFullScreen = false
         )
@@ -2383,6 +2445,10 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (_uiState.value.isVaultUnlocked) {
             awaitingVaultDocumentPicker = true
         }
+    }
+
+    fun onVaultDocumentPickerCancelled() {
+        awaitingVaultDocumentPicker = false
     }
 
     fun onVaultDocumentPickerResult(uris: List<android.net.Uri>) {
@@ -2422,6 +2488,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (uris.isEmpty() || !_uiState.value.isVaultUnlocked) return
         viewModelScope.launch {
             val parsedBatch = repository.prepareAudioAndLyricsBatch(uris)
+            val orphanLyrics = parsedBatch.orphanLyricsMap
             val existingUris = loadedVaultTracks.mapNotNull { it.uri }.toSet()
             val newlyAdded = mutableListOf<Track>()
             var skippedDuplicateCount = 0
@@ -2441,10 +2508,26 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
-            if (newlyAdded.isNotEmpty()) {
-                val updatedVault = (loadedVaultTracks + newlyAdded).distinctBy { it.id }
+            var currentVaultList = loadedVaultTracks
+            var matchedOrphanCount = 0
+            if (orphanLyrics.isNotEmpty()) {
+                currentVaultList = currentVaultList.map { track ->
+                    val titleNorm = track.title.trim().lowercase()
+                    val matchedLrc = orphanLyrics[titleNorm]
+                        ?: orphanLyrics.entries.firstOrNull { titleNorm.contains(it.key) || it.key.contains(titleNorm) }?.value
+                    if (matchedLrc != null) {
+                        matchedOrphanCount++
+                        track.copy(rawLyrics = matchedLrc)
+                    } else track
+                }
+            }
+
+            if (newlyAdded.isNotEmpty() || matchedOrphanCount > 0) {
+                val updatedVault = (currentVaultList + newlyAdded).distinctBy { it.id }
                 commitVaultTracksUpdate(updatedVault, ensureNotInMainLibrary = true)
-                startBackgroundVaultLoudnessAnalysis(updatedVault)
+                if (newlyAdded.isNotEmpty()) {
+                    startBackgroundVaultLoudnessAnalysis(updatedVault)
+                }
             }
 
             val msg = when {
@@ -2452,6 +2535,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault ($skippedDuplicateCount sudah ada)."
                 newlyAdded.isNotEmpty() ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault. Lagu tidak muncul di daftar utama."
+                matchedOrphanCount > 0 ->
+                    "Berhasil menghubungkan $matchedOrphanCount file lirik ke lagu di Vault."
                 skippedDuplicateCount > 0 ->
                     "Lagu yang dipilih sudah ada di dalam Vault."
                 else ->
@@ -2554,11 +2639,24 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (idx != -1) idx + 1 else 1
         }
 
+        val parsedVaultLyrics = if (_uiState.value.isVaultUnlocked) {
+            LyricsParser.parse(currentVaultTrack?.rawLyrics)
+        } else {
+            _uiState.value.vaultLyrics
+        }
+        val vaultLyricIdx = if (_uiState.value.isVaultUnlocked) {
+            LyricsParser.findActiveIndex(parsedVaultLyrics, _uiState.value.vaultPositionMs)
+        } else {
+            _uiState.value.vaultActiveLyricIndex
+        }
+
         _uiState.value = _uiState.value.copy(
             vaultTracks = if (_uiState.value.isVaultUnlocked) updatedVault else emptyList(),
             vaultUnavailableTrackIds = unavailable,
             activeVaultTrack = if (_uiState.value.isVaultUnlocked) currentVaultTrack else _uiState.value.activeVaultTrack,
             vaultDurationMs = currentVaultTrack?.durationMs ?: 0L,
+            vaultLyrics = parsedVaultLyrics,
+            vaultActiveLyricIndex = vaultLyricIdx,
             vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
             vaultQueuePosition = queuePos,
             vaultTotalQueueCount = updatedVault.size
@@ -2645,12 +2743,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (idx != -1) idx + 1 else 1
         }
 
+        val parsedVaultLyrics = LyricsParser.parse(track.rawLyrics)
+
         _uiState.value = _uiState.value.copy(
             isPlaying = false,
             isVaultPlaying = true,
             activeVaultTrack = track,
             vaultPositionMs = 0L,
             vaultDurationMs = track.durationMs,
+            vaultLyrics = parsedVaultLyrics,
+            vaultActiveLyricIndex = LyricsParser.findActiveIndex(parsedVaultLyrics, 0L),
             vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
             vaultQueuePosition = queuePos,
             vaultTotalQueueCount = loadedVaultTracks.size
@@ -2690,7 +2792,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         audioEngine.seekTo(positionMs)
         loadedVaultPositionMs = positionMs
         val vaultTrack = _uiState.value.activeVaultTrack ?: findLoadedVaultTrack(loadedVaultCurrentTrackId)
-        _uiState.value = _uiState.value.copy(vaultPositionMs = positionMs)
+        val activeLyric = LyricsParser.findActiveIndex(_uiState.value.vaultLyrics, positionMs)
+        _uiState.value = _uiState.value.copy(
+            vaultPositionMs = positionMs,
+            vaultActiveLyricIndex = activeLyric
+        )
         MusicPlaybackCoordinator.updatePlaybackState(
             context = getApplication(),
             track = vaultTrack,

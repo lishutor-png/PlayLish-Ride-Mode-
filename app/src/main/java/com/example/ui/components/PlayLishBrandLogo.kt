@@ -88,58 +88,58 @@ fun PlayLishBrandLogo(
         }
 
         PlayLishLogoVariant.PRIMARY_LOCKUP -> {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = modifier
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_playlish_app_icon_rounded),
-                    contentDescription = "PlayLish Ride Mode Logo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(iconSize)
-                        .clip(RoundedCornerShape(10.dp))
-                        .then(iconModifier)
-                )
+            androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier) {
+                val showFullModeLabel = !compactBadge || maxWidth >= 195.dp
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_playlish_app_icon_rounded),
+                        contentDescription = "PlayLish Ride Mode Logo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(iconSize)
+                            .clip(RoundedCornerShape(10.dp))
+                            .then(iconModifier)
+                    )
 
-                Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "PLAYLISH",
-                            fontFamily = RajdhaniFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp,
-                            letterSpacing = 0.7.sp,
-                            color = TextWhite,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (compactBadge) "RIDE" else "RIDE MODE",
-                            fontFamily = RajdhaniFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 9.sp,
-                            letterSpacing = 0.4.sp,
-                            color = Color.Black,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(SportOrange)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                    if (showTagline) {
-                        Text(
-                            text = stringResource(id = R.string.app_tagline),
-                            fontFamily = OutfitFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 11.sp,
-                            color = SportOrange,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "PLAYLISH",
+                                fontFamily = RajdhaniFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (showFullModeLabel) 18.sp else 17.sp,
+                                letterSpacing = 0.7.sp,
+                                color = TextWhite,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (showFullModeLabel) "RIDE MODE" else "RIDE",
+                                fontFamily = RajdhaniFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                letterSpacing = 0.4.sp,
+                                color = Color.Black,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(SportOrange)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        if (showTagline) {
+                            Text(
+                                text = stringResource(id = R.string.app_tagline),
+                                fontFamily = OutfitFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp,
+                                color = SportOrange,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

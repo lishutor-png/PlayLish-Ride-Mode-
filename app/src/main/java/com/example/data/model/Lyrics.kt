@@ -4,7 +4,8 @@ import java.util.regex.Pattern
 
 data class LyricLine(
     val timestampMs: Long,
-    val text: String
+    val text: String,
+    val isSynced: Boolean = true
 )
 
 object LyricsParser {
@@ -14,9 +15,7 @@ object LyricsParser {
         if (rawLrc.isNullOrBlank()) return emptyList()
 
         val lines = rawLrc.lines()
-        val parsedList = mutableListOf<LyricLine>()
-
-        var hasTimestamps = false
+        val syncedList = mutableListOf<LyricLine>()
 
         for (line in lines) {
             val trimmed = line.trim()
@@ -24,7 +23,6 @@ object LyricsParser {
 
             val matcher = LRC_PATTERN.matcher(trimmed)
             if (matcher.matches()) {
-                hasTimestamps = true
                 val minutes = matcher.group(1)?.toLongOrNull() ?: 0L
                 val seconds = matcher.group(2)?.toLongOrNull() ?: 0L
                 val millisPart = matcher.group(3)
@@ -37,30 +35,36 @@ object LyricsParser {
 
                 val totalMs = (minutes * 60 + seconds) * 1000 + millis
                 val lyricText = matcher.group(4)?.trim() ?: ""
-                parsedList.add(LyricLine(totalMs, lyricText))
+                syncedList.add(LyricLine(totalMs, lyricText, isSynced = true))
             }
         }
 
-        // If no [mm:ss.xx] timestamps were detected, treat as plain text with estimated spaced intervals
-        if (!hasTimestamps) {
-            var estimatedMs = 3000L
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.isNotEmpty()) {
-                    parsedList.add(LyricLine(estimatedMs, trimmed))
-                    estimatedMs += 5000L
-                }
-            }
+        if (syncedList.isNotEmpty()) {
+            return syncedList.sortedBy { it.timestampMs }
         }
 
-        return parsedList.sortedBy { it.timestampMs }
+        // Plain-text lyrics without timestamps: preserve original order without fake sync timestamps
+        val plainList = mutableListOf<LyricLine>()
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty()) {
+                plainList.add(LyricLine(timestampMs = -1L, text = trimmed, isSynced = false))
+            }
+        }
+        return plainList
+    }
+
+    fun isSynced(lyrics: List<LyricLine>): Boolean {
+        return lyrics.any { it.isSynced && it.timestampMs >= 0L }
     }
 
     fun findActiveIndex(lyrics: List<LyricLine>, currentMs: Long): Int {
-        if (lyrics.isEmpty()) return -1
+        if (lyrics.isEmpty() || !isSynced(lyrics)) return -1
         var activeIndex = -1
         for (i in lyrics.indices) {
-            if (lyrics[i].timestampMs <= currentMs) {
+            val line = lyrics[i]
+            if (!line.isSynced || line.timestampMs < 0L) continue
+            if (line.timestampMs <= currentMs) {
                 activeIndex = i
             } else {
                 break
