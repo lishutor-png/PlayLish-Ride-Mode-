@@ -36,6 +36,9 @@ class TrackStorage(private val context: Context) {
                         bitrateKbps = obj.optInt("bitrateKbps", 320),
                         isHiRes = obj.optBoolean("isHiRes", false),
                         rawLyrics = if (obj.has("rawLyrics") && !obj.isNull("rawLyrics")) obj.getString("rawLyrics") else null,
+                        lyricsUri = if (obj.has("lyricsUri") && !obj.isNull("lyricsUri")) obj.getString("lyricsUri") else null,
+                        sourceFileName = if (obj.has("sourceFileName") && !obj.isNull("sourceFileName")) obj.getString("sourceFileName") else null,
+                        isManualLyrics = obj.optBoolean("isManualLyrics", false),
                         albumArtUri = if (obj.has("albumArtUri") && !obj.isNull("albumArtUri")) obj.getString("albumArtUri") else null,
                         category = obj.optString("category", "Semua"),
                         accentColor = obj.optLong("accentColor", 0xFFFF6D00),
@@ -74,8 +77,11 @@ class TrackStorage(private val context: Context) {
                 obj.put("bitDepth", track.bitDepth)
                 obj.put("bitrateKbps", track.bitrateKbps)
                 obj.put("isHiRes", track.isHiRes)
-                obj.put("rawLyrics", track.rawLyrics)
-                obj.put("albumArtUri", track.albumArtUri)
+                obj.put("rawLyrics", track.rawLyrics ?: JSONObject.NULL)
+                obj.put("lyricsUri", track.lyricsUri ?: JSONObject.NULL)
+                obj.put("sourceFileName", track.sourceFileName ?: JSONObject.NULL)
+                obj.put("isManualLyrics", track.isManualLyrics)
+                obj.put("albumArtUri", track.albumArtUri ?: JSONObject.NULL)
                 obj.put("category", track.category)
                 obj.put("accentColor", track.accentColor)
                 obj.put("isDeviceFile", track.isDeviceFile)
@@ -328,5 +334,35 @@ class TrackStorage(private val context: Context) {
                 tmpFile.delete()
             }
         } catch (_: Exception) {}
+    }
+
+    private val lrcFolderUrisFile = File(context.filesDir, "saved_lrc_folders.json")
+
+    suspend fun loadLrcFolderTreeUris(): List<String> = withContext(Dispatchers.IO) {
+        if (!lrcFolderUrisFile.exists()) return@withContext emptyList()
+        try {
+            val arr = JSONArray(lrcFolderUrisFile.readText())
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotBlank() && item !in out) out.add(item)
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun addLrcFolderTreeUri(treeUriString: String): List<String> = withContext(Dispatchers.IO) {
+        val current = loadLrcFolderTreeUris().toMutableList()
+        if (treeUriString.isNotBlank() && treeUriString !in current) {
+            current.add(treeUriString)
+            try {
+                val arr = JSONArray()
+                current.forEach { arr.put(it) }
+                lrcFolderUrisFile.writeText(arr.toString())
+            } catch (_: Exception) {}
+        }
+        current
     }
 }

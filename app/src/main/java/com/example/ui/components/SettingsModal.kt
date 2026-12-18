@@ -64,6 +64,7 @@ fun SettingsModal(
     totalTracksCount: Int = 0,
     onPromptDeleteAllTracks: () -> Unit = {},
     onScanDevice: () -> Unit,
+    onPickLyricsFolder: () -> Unit = {},
     onEnterRideMode: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -187,6 +188,26 @@ fun SettingsModal(
                                 text = if (isScanningDevice) "Sedang Memindai..." else "Mulai Pindai Penyimpanan",
                                 fontFamily = RajdhaniFontFamily,
                                 fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onPickLyricsFolder()
+                            },
+                            border = androidx.compose.foundation.BorderStroke(1.dp, SportOrange),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_pick_lrc_folder_btn")
+                        ) {
+                            Text(
+                                text = "Izinkan Folder Lirik (.LRC)",
+                                fontFamily = RajdhaniFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = SportOrange,
                                 fontSize = 13.sp
                             )
                         }

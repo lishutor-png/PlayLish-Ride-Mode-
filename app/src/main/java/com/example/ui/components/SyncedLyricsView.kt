@@ -75,6 +75,7 @@ fun SyncedLyricsView(
     onSeekTo: (Long) -> Unit,
     onClose: () -> Unit,
     onImportLyrics: () -> Unit = {},
+    onPickLyricsFolder: () -> Unit = {},
     onPasteLyrics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -363,6 +364,25 @@ fun SyncedLyricsView(
                                         fontFamily = RajdhaniFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                OutlinedButton(
+                                    onClick = onPickLyricsFolder,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lyrics_pick_folder_btn")
+                                ) {
+                                    Text(
+                                        text = "Pilih Folder Lirik (.LRC)",
+                                        fontFamily = RajdhaniFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = TextWhite
                                     )
                                 }
 

@@ -99,6 +99,9 @@ class VaultStorage(private val context: Context) {
                         bitrateKbps = obj.optInt("bitrateKbps", 320),
                         isHiRes = obj.optBoolean("isHiRes", false),
                         rawLyrics = if (obj.has("rawLyrics") && !obj.isNull("rawLyrics")) obj.getString("rawLyrics") else null,
+                        lyricsUri = if (obj.has("lyricsUri") && !obj.isNull("lyricsUri")) obj.getString("lyricsUri") else null,
+                        sourceFileName = if (obj.has("sourceFileName") && !obj.isNull("sourceFileName")) obj.getString("sourceFileName") else null,
+                        isManualLyrics = obj.optBoolean("isManualLyrics", false),
                         albumArtUri = if (obj.has("albumArtUri") && !obj.isNull("albumArtUri")) obj.getString("albumArtUri") else null,
                         category = obj.optString("category", "Vault"),
                         accentColor = obj.optLong("accentColor", 0xFFFF6D00),
@@ -138,6 +141,9 @@ class VaultStorage(private val context: Context) {
                 obj.put("bitrateKbps", track.bitrateKbps)
                 obj.put("isHiRes", track.isHiRes)
                 obj.put("rawLyrics", track.rawLyrics ?: JSONObject.NULL)
+                obj.put("lyricsUri", track.lyricsUri ?: JSONObject.NULL)
+                obj.put("sourceFileName", track.sourceFileName ?: JSONObject.NULL)
+                obj.put("isManualLyrics", track.isManualLyrics)
                 obj.put("albumArtUri", track.albumArtUri ?: JSONObject.NULL)
                 obj.put("category", track.category)
                 obj.put("accentColor", track.accentColor)

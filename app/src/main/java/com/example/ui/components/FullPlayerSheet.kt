@@ -123,6 +123,7 @@ fun FullPlayerSheet(
     onEnterRideMode: () -> Unit = {},
     onOpenLyrics: () -> Unit,
     onImportLyrics: () -> Unit = {},
+    onPickLyricsFolder: () -> Unit = {},
     onPasteLyrics: () -> Unit = {},
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -875,34 +876,40 @@ fun FullPlayerSheet(
                                     .padding(vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "Lirik tidak tersedia untuk lagu ini.",
+                                    text = "Lirik belum tersedia",
                                     fontFamily = OutfitFontFamily,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp,
-                                    color = Color(0xFFD1D5DB)
+                                    color = Color(0xFFD1D5DB),
+                                    modifier = Modifier.testTag("full_player_lyrics_empty_status")
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Pilih file .LRC / .TXT atau tempel teks lirik langsung.",
+                                    text = "Pilih file .LRC secara manual, izinkan akses folder musik untuk pemuatan otomatis, atau tempel teks lirik.",
                                     fontFamily = OutfitFontFamily,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
                                     color = TextMuted
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = SportOrangeDim,
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .clickable { onImportLyrics() }
                                             .testTag("full_player_import_lyrics_btn")
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Add,
@@ -916,7 +923,8 @@ fun FullPlayerSheet(
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = SportOrange
+                                                color = SportOrange,
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -926,22 +934,51 @@ fun FullPlayerSheet(
                                         color = SportCardSurfaceVariant,
                                         border = BorderStroke(1.dp, SportCardBorder),
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .clickable { onPasteLyrics() }
                                             .testTag("full_player_paste_lyrics_btn")
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
                                         ) {
                                             Text(
                                                 text = "Tempel Lirik",
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = TextWhite
+                                                color = TextWhite,
+                                                maxLines = 1
                                             )
                                         }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SportCardSurfaceVariant,
+                                    border = BorderStroke(1.dp, SportOrange.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onPickLyricsFolder() }
+                                        .testTag("full_player_pick_lyrics_folder_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = "Cari Otomatis dari Folder (.LRC)",
+                                            fontFamily = RajdhaniFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = SportOrange,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

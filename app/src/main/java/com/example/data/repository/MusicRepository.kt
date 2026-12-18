@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import com.example.data.lyrics.LyricsAutoLoader
 import com.example.data.model.Playlist
 import com.example.data.model.Track
 import com.example.data.storage.TrackStorage
@@ -17,6 +18,7 @@ import kotlinx.coroutines.withContext
 class MusicRepository(private val context: Context) {
 
     private val storage = TrackStorage(context)
+    val lyricsAutoLoader = LyricsAutoLoader(context)
 
     // No built-in default tracks: user imports their own audio or scans device
     fun getSampleTracks(): List<Track> = emptyList()
@@ -95,7 +97,7 @@ class MusicRepository(private val context: Context) {
                         } else "MP3"
 
                         val isHiRes = extension in listOf("FLAC", "WAV", "ALAC", "DSD", "AIFF")
-                        val detectedLyrics = findMatchingLyricsForFilePath(filePath)
+                        val resolvedLyrics = lyricsAutoLoader.findMatchingLrcForFilePath(filePath)
                         val albumArtUri = if (albumId > 0) {
                             android.content.ContentUris.withAppendedId(
                                 Uri.parse("content://media/external/audio/albumart"),
@@ -118,7 +120,10 @@ class MusicRepository(private val context: Context) {
                                 bitDepth = if (isHiRes) 24 else 16,
                                 bitrateKbps = if (isHiRes) 1411 else 320,
                                 isHiRes = isHiRes,
-                                rawLyrics = detectedLyrics,
+                                rawLyrics = resolvedLyrics?.rawLyrics,
+                                lyricsUri = resolvedLyrics?.lyricsUri,
+                                sourceFileName = java.io.File(filePath).name.takeIf { it.isNotBlank() },
+                                isManualLyrics = false,
                                 albumArtUri = albumArtUri,
                                 category = "Perangkat",
                                 accentColor = if (isHiRes) 0xFFFF6D00 else 0xFF00E5FF,
@@ -139,6 +144,7 @@ class MusicRepository(private val context: Context) {
     suspend fun importAudioFromUri(
         uri: Uri,
         companionLyrics: String? = null,
+        companionLyricsUri: String? = null,
         isVaultPrivate: Boolean = false
     ): Track? = withContext(Dispatchers.IO) {
         // Take persistable URI permission so it survives app restarts
@@ -219,7 +225,20 @@ class MusicRepository(private val context: Context) {
             }
 
             val isHiRes = format in listOf("FLAC", "WAV", "ALAC", "DSD")
-            val autoLyrics = companionLyrics ?: findMatchingLyricsForUri(uri, title)
+            val persistedTrees = storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            val resolvedLrc = if (!companionLyrics.isNullOrBlank()) {
+                LyricsAutoLoader.ResolvedLyrics(
+                    rawLyrics = companionLyrics,
+                    lyricsUri = companionLyricsUri ?: "",
+                    matchedFileName = displayName
+                )
+            } else {
+                lyricsAutoLoader.findMatchingLrcForAudioUri(
+                    audioUri = uri,
+                    knownFileName = displayName,
+                    persistedTreeUris = persistedTrees
+                )
+            }
 
             // Extract embedded album art (APIC frame in ID3 / FLAC)
             val embeddedArt = if (metadataReady) {
@@ -258,7 +277,10 @@ class MusicRepository(private val context: Context) {
                 bitDepth = if (isHiRes) 24 else 16,
                 bitrateKbps = bitrateKbps.coerceAtLeast(128),
                 isHiRes = isHiRes,
-                rawLyrics = autoLyrics,
+                rawLyrics = resolvedLrc?.rawLyrics,
+                lyricsUri = resolvedLrc?.lyricsUri?.takeIf { it.isNotBlank() },
+                sourceFileName = displayName.takeIf { it.isNotBlank() },
+                isManualLyrics = false,
                 albumArtUri = albumArtUri,
                 category = if (isVaultPrivate) "Vault" else "Perangkat",
                 accentColor = if (isVaultPrivate) 0xFFFF6D00 else 0xFF00E5FF,
@@ -275,60 +297,74 @@ class MusicRepository(private val context: Context) {
         }
     }
 
-    // Auto-detect .lrc or .txt lyrics file in the same folder with the same file name
+    // Auto-detect .lrc lyrics file in the same folder with exact matching basename (case-insensitive)
     fun findMatchingLyricsForFilePath(filePath: String): String? {
-        if (filePath.isBlank()) return null
-        return try {
-            val baseWithoutExt = filePath.substringBeforeLast(".")
-            val candidateFiles = listOf(
-                java.io.File("$baseWithoutExt.lrc"),
-                java.io.File("$baseWithoutExt.LRC"),
-                java.io.File("$baseWithoutExt.txt"),
-                java.io.File("$baseWithoutExt.TXT")
-            )
-            val matched = candidateFiles.firstOrNull { it.exists() && it.canRead() && it.length() > 0 }
-            matched?.readText()?.takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
-        }
+        return lyricsAutoLoader.findMatchingLrcForFilePath(filePath)?.rawLyrics
     }
 
-    // Auto-detect lyrics from matching .lrc when imported via URI
+    // Auto-detect lyrics from matching .lrc when imported or loaded via URI
     fun findMatchingLyricsForUri(uri: Uri, fallbackTitle: String): String? {
-        // Try MediaStore lookup first
-        try {
-            val projection = arrayOf(MediaStore.Audio.Media.DATA)
-            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val data = cursor.getString(0)
-                    if (!data.isNullOrBlank()) {
-                        val lyrics = findMatchingLyricsForFilePath(data)
-                        if (!lyrics.isNullOrBlank()) return lyrics
-                    }
-                }
-            }
-        } catch (_: Exception) {}
+        val trees = kotlinx.coroutines.runBlocking {
+            storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        }
+        return lyricsAutoLoader.findMatchingLrcForAudioUri(
+            audioUri = uri,
+            knownFileName = fallbackTitle.takeIf { it.contains('.') },
+            persistedTreeUris = trees
+        )?.rawLyrics
+    }
 
-        // Try extracting device file path from content uri
-        try {
-            val path = uri.path ?: ""
-            val cleanPath = when {
-                path.contains("/document/primary:") -> {
-                    "/storage/emulated/0/" + path.substringAfter("/document/primary:")
-                }
-                path.startsWith("/raw:") -> {
-                    path.substringAfter("/raw:")
-                }
-                path.startsWith("/storage/") -> path
-                else -> null
-            }
-            if (cleanPath != null) {
-                val lyrics = findMatchingLyricsForFilePath(cleanPath)
-                if (!lyrics.isNullOrBlank()) return lyrics
-            }
-        } catch (_: Exception) {}
+    suspend fun resolveMatchingLrcForTrack(track: Track): LyricsAutoLoader.ResolvedLyrics? = withContext(Dispatchers.IO) {
+        if (track.isManualLyrics) return@withContext null
 
-        return null
+        val savedTrees = storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+
+        // 1. Re-read from previously stored LRC URI if available
+        val existingLrcUri = track.lyricsUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (existingLrcUri != null) {
+            val refreshed = lyricsAutoLoader.readLyricsFromUri(existingLrcUri)
+            if (!refreshed.isNullOrBlank()) {
+                return@withContext LyricsAutoLoader.ResolvedLyrics(
+                    rawLyrics = refreshed,
+                    lyricsUri = existingLrcUri.toString(),
+                    matchedFileName = lyricsAutoLoader.getFileNameFromUri(existingLrcUri)
+                )
+            }
+        }
+
+        // 2. Otherwise search using track audio URI + source filename or granted SAF trees
+        val audioUri = track.uri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val knownName = track.sourceFileName?.takeIf { it.isNotBlank() }
+            ?: audioUri?.let { lyricsAutoLoader.getFileNameFromUri(it) }
+            ?: track.title
+
+        if (audioUri != null) {
+            lyricsAutoLoader.findMatchingLrcForAudioUri(
+                audioUri = audioUri,
+                knownFileName = knownName,
+                persistedTreeUris = savedTrees
+            )?.let { return@withContext it }
+        }
+
+        // 3. Fallback search directly across granted SAF trees by strict basename
+        val targetBase = LyricsAutoLoader.extractNormalizedBaseName(knownName)
+        if (targetBase.isNotBlank() && savedTrees.isNotEmpty()) {
+            return@withContext lyricsAutoLoader.findMatchingLrcInTreeUris(
+                targetBase = targetBase,
+                treeUris = savedTrees,
+                preferredSubPath = audioUri?.let { lyricsAutoLoader.extractRelativeFolderHint(it) }
+            )
+        }
+        null
+    }
+
+    suspend fun getSavedLrcFolderUris(): List<Uri> = withContext(Dispatchers.IO) {
+        storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+
+    suspend fun saveGrantedLrcFolderUri(treeUri: Uri): List<Uri> = withContext(Dispatchers.IO) {
+        lyricsAutoLoader.takePersistableReadPermission(treeUri)
+        storage.addLrcFolderTreeUri(treeUri.toString()).mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
     }
 
     fun getFileNameFromUri(uri: Uri): String {
@@ -402,53 +438,76 @@ class MusicRepository(private val context: Context) {
         return null
     }
 
+    data class CompanionLyrics(
+        val rawLyrics: String,
+        val uriString: String,
+        val isLrc: Boolean
+    )
+
+    data class AudioImportCandidate(
+        val audioUri: Uri,
+        val companionLyrics: String?,
+        val companionLyricsUri: String?
+    )
+
     data class BatchImportResult(
         val importedTracks: List<Track>,
-        val orphanLyricsMap: Map<String, String> // base name -> lyrics content
+        val orphanLyricsMap: Map<String, CompanionLyrics> // exact normalized base name -> lyrics content + uri
     )
 
     data class ParsedImportBatch(
-        val audioEntries: List<Pair<Uri, String?>>,
-        val orphanLyricsMap: Map<String, String>
+        val audioEntries: List<AudioImportCandidate>,
+        val orphanLyricsMap: Map<String, CompanionLyrics>
     )
 
     suspend fun prepareAudioAndLyricsBatch(uris: List<Uri>): ParsedImportBatch = withContext(Dispatchers.IO) {
-        val lyricsMap = mutableMapOf<String, String>()
+        val lyricsMap = mutableMapOf<String, CompanionLyrics>()
         val audioUris = mutableListOf<Uri>()
 
         for (uri in uris) {
             val fileName = getFileNameFromUri(uri)
             val lower = fileName.lowercase()
             if (lower.endsWith(".lrc") || lower.endsWith(".txt")) {
-                try {
-                    val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                    if (!text.isNullOrBlank()) {
-                        val base = fileName.substringBeforeLast(".").trim().lowercase()
-                        lyricsMap[base] = text
+                val text = lyricsAutoLoader.readLyricsFromUri(uri)
+                if (!text.isNullOrBlank()) {
+                    lyricsAutoLoader.takePersistableReadPermission(uri)
+                    val base = LyricsAutoLoader.extractNormalizedBaseName(fileName)
+                    val isLrc = lower.endsWith(".lrc")
+                    val existing = lyricsMap[base]
+                    // Prioritize .lrc over .txt for the same exact basename
+                    if (existing == null || (!existing.isLrc && isLrc)) {
+                        lyricsMap[base] = CompanionLyrics(
+                            rawLyrics = text,
+                            uriString = uri.toString(),
+                            isLrc = isLrc
+                        )
                     }
-                } catch (_: Exception) {}
+                }
             } else {
                 audioUris.add(uri)
             }
         }
 
         val usedLyricsKeys = mutableSetOf<String>()
-        val audioEntries = mutableListOf<Pair<Uri, String?>>()
+        val audioEntries = mutableListOf<AudioImportCandidate>()
 
         for (audioUri in audioUris) {
             val audioName = getFileNameFromUri(audioUri)
-            val audioBase = audioName.substringBeforeLast(".").trim().lowercase()
+            val audioBase = LyricsAutoLoader.extractNormalizedBaseName(audioName)
 
-            val matchedKey = lyricsMap.keys.firstOrNull { key ->
-                key == audioBase || audioBase.contains(key) || key.contains(audioBase)
-            } ?: if (audioUris.size == 1 && lyricsMap.size == 1) lyricsMap.keys.first() else null
+            // Strict exact normalized basename match only — never fuzzy substring match
+            val companion = lyricsMap[audioBase]
+            if (companion != null) {
+                usedLyricsKeys.add(audioBase)
+            }
 
-            val companionLyrics = if (matchedKey != null) {
-                usedLyricsKeys.add(matchedKey)
-                lyricsMap[matchedKey]
-            } else null
-
-            audioEntries.add(audioUri to companionLyrics)
+            audioEntries.add(
+                AudioImportCandidate(
+                    audioUri = audioUri,
+                    companionLyrics = companion?.rawLyrics,
+                    companionLyricsUri = companion?.uriString
+                )
+            )
         }
 
         val remainingLyrics = lyricsMap.filterKeys { !usedLyricsKeys.contains(it) }
@@ -459,8 +518,12 @@ class MusicRepository(private val context: Context) {
         val parsed = prepareAudioAndLyricsBatch(uris)
         val newlyImported = mutableListOf<Track>()
 
-        for ((audioUri, companionLyrics) in parsed.audioEntries) {
-            val track = importAudioFromUri(audioUri, companionLyrics = companionLyrics)
+        for (entry in parsed.audioEntries) {
+            val track = importAudioFromUri(
+                uri = entry.audioUri,
+                companionLyrics = entry.companionLyrics,
+                companionLyricsUri = entry.companionLyricsUri
+            )
             if (track != null) {
                 newlyImported.add(track)
             }

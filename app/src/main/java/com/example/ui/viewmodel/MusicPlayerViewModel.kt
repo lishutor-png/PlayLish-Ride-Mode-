@@ -11,6 +11,7 @@ import com.example.audio.DuplicateMatchReason
 import com.example.audio.LoudnessAnalyzer
 import com.example.audio.MusicPlaybackCoordinator
 import com.example.audio.OrderedShuffleQueue
+import com.example.data.lyrics.LyricsAutoLoader
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.LyricLine
 import com.example.data.model.LyricsParser
@@ -891,6 +892,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isPrivateVault = false
         )
         persistPlaybackStateAsync()
+        refreshTrackLyricsAsync(track, isVault = false)
     }
 
     fun togglePlayPause() {
@@ -1901,7 +1903,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val acceptedBatch = mutableListOf<Pair<Track, CandidateFingerprintDraft>>()
             val duplicateMatches = mutableListOf<Pair<String, String>>() // imported filename -> existing title
 
-            for ((audioUri, companionLyrics) in parsedBatch.audioEntries) {
+            for (entry in parsedBatch.audioEntries) {
+                val audioUri = entry.audioUri
                 if (audioUri.toString() in vaultUris) {
                     continue
                 }
@@ -1916,7 +1919,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         duplicateMatches.add(candidateFileName to outcome.match.existingTrackTitle)
                     }
                     is DuplicateCheckOutcome.Unique -> {
-                        val importedTrack = repository.importAudioFromUri(audioUri, companionLyrics = companionLyrics)
+                        val importedTrack = repository.importAudioFromUri(
+                            uri = audioUri,
+                            companionLyrics = entry.companionLyrics,
+                            companionLyricsUri = entry.companionLyricsUri
+                        )
                         if (importedTrack != null) {
                             acceptedBatch.add(importedTrack to outcome.draft)
                             duplicateDetector.registerAcceptedTrack(importedTrack, outcome.draft)
@@ -1928,20 +1935,29 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             val newlyImported = acceptedBatch.map { it.first }
             var currentTracksList = _allTracks.value
+            var matchedOrphanCount = 0
 
-            // If orphan lyrics were picked (e.g. user selected .lrc files for songs already in library)
+            // Strict exact basename match for orphan .lrc files (never overwrite manual lyrics)
             if (orphanLyrics.isNotEmpty()) {
                 currentTracksList = currentTracksList.map { track ->
-                    val titleNorm = track.title.trim().lowercase()
-                    val matchedLrc = orphanLyrics[titleNorm]
-                        ?: orphanLyrics.entries.firstOrNull { titleNorm.contains(it.key) || it.key.contains(titleNorm) }?.value
-                    if (matchedLrc != null && track.rawLyrics.isNullOrBlank()) {
-                        track.copy(rawLyrics = matchedLrc)
-                    } else track
+                    if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
+                        track
+                    } else {
+                        val baseKey = strictTrackBaseNameKey(track)
+                        val matchedLrc = orphanLyrics[baseKey]
+                        if (matchedLrc != null) {
+                            matchedOrphanCount++
+                            track.copy(
+                                rawLyrics = matchedLrc.rawLyrics,
+                                lyricsUri = matchedLrc.uriString,
+                                isManualLyrics = false
+                            )
+                        } else track
+                    }
                 }
             }
 
-            if (newlyImported.isNotEmpty() || orphanLyrics.isNotEmpty()) {
+            if (newlyImported.isNotEmpty() || matchedOrphanCount > 0) {
                 val existingIds = currentTracksList.map { it.id }.toSet()
                 val uniqueImported = newlyImported.filter { it.id !in existingIds }
                 val updated = (currentTracksList + uniqueImported).distinctBy { it.id }
@@ -1967,9 +1983,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 if (activeTrack != null) {
                     val updatedActive = updated.find { it.id == activeTrack.id }
                     if (updatedActive != null && updatedActive.rawLyrics != activeTrack.rawLyrics) {
+                        val parsed = LyricsParser.parse(updatedActive.rawLyrics)
                         _uiState.value = _uiState.value.copy(
                             currentTrack = updatedActive,
-                            currentLyrics = LyricsParser.parse(updatedActive.rawLyrics)
+                            currentLyrics = parsed,
+                            activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
                         )
                     }
                 } else if (updated.isNotEmpty()) {
@@ -1983,22 +2001,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 startBackgroundLoudnessAnalysis(updated)
             }
 
-            if (newlyImported.isNotEmpty() || orphanLyrics.isNotEmpty() || duplicateMatches.isNotEmpty()) {
+            if (newlyImported.isNotEmpty() || matchedOrphanCount > 0 || duplicateMatches.isNotEmpty()) {
                 val msg = buildString {
                     if (newlyImported.isNotEmpty()) {
                         append("Berhasil mengimpor ${newlyImported.size} lagu")
                         val matchedCount = newlyImported.count { !it.rawLyrics.isNullOrBlank() }
                         if (matchedCount > 0) {
-                            append(" dengan $matchedCount lirik otomatis")
+                            append(" dengan $matchedCount lirik .LRC otomatis")
                         }
                     }
-                    if (orphanLyrics.isNotEmpty()) {
+                    if (matchedOrphanCount > 0) {
                         if (isNotEmpty()) append(". ")
-                        append("${orphanLyrics.size} file lirik terhubung!")
+                        append("$matchedOrphanCount file lirik .LRC terhubung!")
                     }
                     if (duplicateMatches.isNotEmpty()) {
                         if (isNotEmpty()) append("\n\n")
-                        if (newlyImported.isEmpty() && orphanLyrics.isEmpty()) {
+                        if (newlyImported.isEmpty() && matchedOrphanCount == 0) {
                             append("Tidak ada lagu baru yang ditambahkan. ")
                         }
                         append("${duplicateMatches.size} lagu duplikat dilewati karena audio sudah terdaftar (file asli tetap aman)")
@@ -2012,6 +2030,228 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
         }
+    }
+
+    private fun strictTrackBaseNameKey(track: Track): String {
+        val fileName = track.sourceFileName?.takeIf { it.isNotBlank() }
+            ?: track.uri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                runCatching { repository.getFileNameFromUri(android.net.Uri.parse(uriStr)) }.getOrNull()
+            }
+            ?: track.title
+        return LyricsAutoLoader.extractNormalizedBaseName(fileName)
+    }
+
+    private fun refreshTrackLyricsAsync(track: Track, isVault: Boolean) {
+        if (track.isManualLyrics && track.lyricsUri.isNullOrBlank()) return
+        if (track.isManualLyrics && !track.rawLyrics.isNullOrBlank()) {
+            // Re-read manually chosen LRC URI only if its own URI was stored
+            if (track.lyricsUri.isNullOrBlank()) return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolved = if (track.isManualLyrics && !track.lyricsUri.isNullOrBlank()) {
+                val uri = runCatching { android.net.Uri.parse(track.lyricsUri) }.getOrNull() ?: return@launch
+                val refreshed = repository.lyricsAutoLoader.readLyricsFromUri(uri) ?: return@launch
+                LyricsAutoLoader.ResolvedLyrics(refreshed, track.lyricsUri, "")
+            } else {
+                repository.resolveMatchingLrcForTrack(track) ?: return@launch
+            }
+
+            withContext(Dispatchers.Main.immediate) {
+                applyResolvedLyricsIfEligible(
+                    trackId = track.id,
+                    resolved = resolved,
+                    isVault = isVault
+                )
+            }
+        }
+    }
+
+    private fun applyResolvedLyricsIfEligible(
+        trackId: String,
+        resolved: LyricsAutoLoader.ResolvedLyrics,
+        isVault: Boolean
+    ) {
+        if (isVault) {
+            val latest = loadedVaultTracks.find { it.id == trackId } ?: return
+            // Do not overwrite manually pasted/picked lyrics with another auto-found file
+            if (latest.isManualLyrics && latest.lyricsUri != resolved.lyricsUri) return
+            if (latest.rawLyrics == resolved.rawLyrics && latest.lyricsUri == resolved.lyricsUri) return
+
+            val updatedVault = loadedVaultTracks.map { t ->
+                if (t.id == trackId) {
+                    t.copy(
+                        rawLyrics = resolved.rawLyrics,
+                        lyricsUri = resolved.lyricsUri.ifBlank { t.lyricsUri }
+                    )
+                } else t
+            }
+            loadedVaultTracks = updatedVault
+            val currentVault = _uiState.value.activeVaultTrack
+            val isCurrentVaultTrack = currentVault?.id == trackId || loadedVaultCurrentTrackId == trackId
+            val parsedVaultLyrics = if (isCurrentVaultTrack) LyricsParser.parse(resolved.rawLyrics) else _uiState.value.vaultLyrics
+            val updatedVaultPos = _uiState.value.vaultPositionMs
+
+            _uiState.value = _uiState.value.copy(
+                vaultTracks = if (_uiState.value.isVaultUnlocked) updatedVault else _uiState.value.vaultTracks,
+                activeVaultTrack = if (currentVault?.id == trackId) {
+                    currentVault.copy(rawLyrics = resolved.rawLyrics, lyricsUri = resolved.lyricsUri.ifBlank { currentVault.lyricsUri })
+                } else currentVault,
+                vaultLyrics = parsedVaultLyrics,
+                vaultActiveLyricIndex = if (isCurrentVaultTrack) {
+                    LyricsParser.findActiveIndex(parsedVaultLyrics, updatedVaultPos)
+                } else {
+                    _uiState.value.vaultActiveLyricIndex
+                }
+            )
+            viewModelScope.launch { vaultStorage.saveVaultTracks(updatedVault) }
+        } else {
+            val latest = _allTracks.value.find { it.id == trackId } ?: return
+            if (latest.isManualLyrics && latest.lyricsUri != resolved.lyricsUri) return
+            if (latest.rawLyrics == resolved.rawLyrics && latest.lyricsUri == resolved.lyricsUri) return
+
+            val updatedMain = _allTracks.value.map { t ->
+                if (t.id == trackId) {
+                    t.copy(
+                        rawLyrics = resolved.rawLyrics,
+                        lyricsUri = resolved.lyricsUri.ifBlank { t.lyricsUri }
+                    )
+                } else t
+            }
+            _allTracks.value = updatedMain
+            val current = _uiState.value.currentTrack
+            if (current?.id == trackId) {
+                val parsed = LyricsParser.parse(resolved.rawLyrics)
+                _uiState.value = _uiState.value.copy(
+                    currentTrack = current.copy(rawLyrics = resolved.rawLyrics, lyricsUri = resolved.lyricsUri.ifBlank { current.lyricsUri }),
+                    currentLyrics = parsed,
+                    activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                )
+            }
+            viewModelScope.launch { repository.saveTracks(updatedMain) }
+        }
+    }
+
+    fun onLrcFolderSelected(treeUri: android.net.Uri?, forVaultOnly: Boolean = false) {
+        awaitingVaultDocumentPicker = false
+        if (treeUri == null) return
+        viewModelScope.launch {
+            val trees = repository.saveGrantedLrcFolderUri(treeUri)
+            val lrcIndex = withContext(Dispatchers.IO) {
+                repository.lyricsAutoLoader.indexLrcFilesInTrees(trees)
+            }
+
+            var mainMatchedCount = 0
+            val updatedMain = _allTracks.value.map { track ->
+                if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
+                    track
+                } else {
+                    val base = strictTrackBaseNameKey(track)
+                    val candidates = lrcIndex[base]
+                    val resolved = resolveBestLrcCandidate(track, candidates)
+                    if (resolved != null) {
+                        mainMatchedCount++
+                        track.copy(
+                            rawLyrics = resolved.rawLyrics,
+                            lyricsUri = resolved.lyricsUri,
+                            isManualLyrics = false
+                        )
+                    } else track
+                }
+            }
+            if (mainMatchedCount > 0) {
+                _allTracks.value = updatedMain
+                repository.saveTracks(updatedMain)
+                val activeMain = _uiState.value.currentTrack
+                if (activeMain != null) {
+                    updatedMain.find { it.id == activeMain.id }?.let { updatedActive ->
+                        if (updatedActive.rawLyrics != activeMain.rawLyrics) {
+                            val parsed = LyricsParser.parse(updatedActive.rawLyrics)
+                            _uiState.value = _uiState.value.copy(
+                                currentTrack = updatedActive,
+                                currentLyrics = parsed,
+                                activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                            )
+                        }
+                    }
+                }
+            }
+
+            var vaultMatchedCount = 0
+            if (loadedVaultTracks.isNotEmpty()) {
+                val updatedVault = loadedVaultTracks.map { track ->
+                    if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
+                        track
+                    } else {
+                        val base = strictTrackBaseNameKey(track)
+                        val candidates = lrcIndex[base]
+                        val resolved = resolveBestLrcCandidate(track, candidates)
+                        if (resolved != null) {
+                            vaultMatchedCount++
+                            track.copy(
+                                rawLyrics = resolved.rawLyrics,
+                                lyricsUri = resolved.lyricsUri,
+                                isManualLyrics = false
+                            )
+                        } else track
+                    }
+                }
+                if (vaultMatchedCount > 0) {
+                    loadedVaultTracks = updatedVault
+                    vaultStorage.saveVaultTracks(updatedVault)
+                    val currentVault = _uiState.value.activeVaultTrack
+                    val parsedVaultLyrics = currentVault?.id?.let { cid ->
+                        updatedVault.find { it.id == cid }?.rawLyrics
+                    }?.let { LyricsParser.parse(it) }
+                    _uiState.value = _uiState.value.copy(
+                        vaultTracks = if (_uiState.value.isVaultUnlocked) updatedVault else _uiState.value.vaultTracks,
+                        activeVaultTrack = currentVault?.id?.let { cid -> updatedVault.find { it.id == cid } } ?: currentVault,
+                        vaultLyrics = parsedVaultLyrics ?: _uiState.value.vaultLyrics,
+                        vaultActiveLyricIndex = if (parsedVaultLyrics != null) {
+                            LyricsParser.findActiveIndex(parsedVaultLyrics, _uiState.value.vaultPositionMs)
+                        } else _uiState.value.vaultActiveLyricIndex
+                    )
+                }
+            }
+
+            val totalMatched = mainMatchedCount + vaultMatchedCount
+            val isVaultContext = forVaultOnly || (_uiState.value.isVaultUnlocked && _uiState.value.isVaultScreenOpen)
+            val feedback = if (totalMatched > 0) {
+                "Berhasil menemukan dan memasangkan $totalMatched file .LRC otomatis berdasarkan nama lagu."
+            } else {
+                "Folder lirik disimpan. Belum ditemukan pasangan file .LRC yang namanya persis sama."
+            }
+            _uiState.value = _uiState.value.copy(
+                importStatusMessage = if (!isVaultContext) feedback else _uiState.value.importStatusMessage,
+                vaultStatusMessage = if (isVaultContext) feedback else _uiState.value.vaultStatusMessage
+            )
+        }
+    }
+
+    private suspend fun resolveBestLrcCandidate(
+        track: Track,
+        candidates: List<LyricsAutoLoader.LrcCandidate>?
+    ): LyricsAutoLoader.ResolvedLyrics? = withContext(Dispatchers.IO) {
+        if (candidates.isNullOrEmpty()) return@withContext null
+        val subHint = track.uri?.let { uriStr ->
+            runCatching { repository.lyricsAutoLoader.extractRelativeFolderHint(android.net.Uri.parse(uriStr)) }.getOrNull()
+        }
+        val chosen = if (!subHint.isNullOrBlank()) {
+            candidates.firstOrNull { candidate ->
+                candidate.relativeFolder.equals(subHint, ignoreCase = true) ||
+                    subHint.endsWith("/${candidate.relativeFolder}", ignoreCase = true) ||
+                    candidate.relativeFolder.endsWith("/$subHint", ignoreCase = true)
+            }
+        } else {
+            null
+        } ?: candidates.minByOrNull { it.depth } ?: return@withContext null
+
+        val text = repository.lyricsAutoLoader.readLyricsFromUri(chosen.documentUri) ?: return@withContext null
+        repository.lyricsAutoLoader.takePersistableReadPermission(chosen.documentUri)
+        LyricsAutoLoader.ResolvedLyrics(
+            rawLyrics = text,
+            lyricsUri = chosen.documentUri.toString(),
+            matchedFileName = chosen.displayName
+        )
     }
 
     fun clearImportStatusMessage() {
@@ -2034,14 +2274,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun importLyricsFromUri(trackId: String, uri: android.net.Uri) {
         awaitingVaultDocumentPicker = false
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             val isVaultTarget = loadedVaultTracks.any { it.id == trackId } ||
                 _uiState.value.activeVaultTrack?.id == trackId
             try {
-                val content = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                repository.lyricsAutoLoader.takePersistableReadPermission(uri)
+                val content = repository.lyricsAutoLoader.readLyricsFromUri(uri) ?: ""
                 withContext(Dispatchers.Main.immediate) {
                     if (content.isNotBlank()) {
-                        updateTrackLyrics(trackId, content)
+                        updateTrackLyrics(
+                            trackId = trackId,
+                            rawLyrics = content,
+                            lyricsUri = uri.toString(),
+                            isManual = true
+                        )
                         _uiState.value = _uiState.value.copy(
                             importStatusMessage = if (isVaultTarget) null else "Berhasil memuat lirik untuk lagu!",
                             vaultStatusMessage = if (isVaultTarget) "Berhasil memuat lirik untuk lagu di Vault!" else _uiState.value.vaultStatusMessage,
@@ -2066,11 +2312,22 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun updateTrackLyrics(trackId: String, rawLyrics: String) {
+    fun updateTrackLyrics(
+        trackId: String,
+        rawLyrics: String,
+        lyricsUri: String? = null,
+        isManual: Boolean = true
+    ) {
         val inMainLibrary = _allTracks.value.any { it.id == trackId }
         if (inMainLibrary) {
             val updatedTracks = _allTracks.value.map { track ->
-                if (track.id == trackId) track.copy(rawLyrics = rawLyrics) else track
+                if (track.id == trackId) {
+                    track.copy(
+                        rawLyrics = rawLyrics,
+                        lyricsUri = lyricsUri,
+                        isManualLyrics = isManual
+                    )
+                } else track
             }
             _allTracks.value = updatedTracks
 
@@ -2078,7 +2335,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (current?.id == trackId) {
                 val parsed = LyricsParser.parse(rawLyrics)
                 _uiState.value = _uiState.value.copy(
-                    currentTrack = current.copy(rawLyrics = rawLyrics),
+                    currentTrack = current.copy(
+                        rawLyrics = rawLyrics,
+                        lyricsUri = lyricsUri,
+                        isManualLyrics = isManual
+                    ),
                     currentLyrics = parsed,
                     activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
                 )
@@ -2093,7 +2354,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.value.activeVaultTrack?.id == trackId
         if (inVault) {
             val updatedVault = loadedVaultTracks.map { track ->
-                if (track.id == trackId) track.copy(rawLyrics = rawLyrics) else track
+                if (track.id == trackId) {
+                    track.copy(
+                        rawLyrics = rawLyrics,
+                        lyricsUri = lyricsUri,
+                        isManualLyrics = isManual
+                    )
+                } else track
             }
             loadedVaultTracks = updatedVault
 
@@ -2104,7 +2371,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             _uiState.value = _uiState.value.copy(
                 vaultTracks = if (_uiState.value.isVaultUnlocked) updatedVault else _uiState.value.vaultTracks,
-                activeVaultTrack = if (currentVault?.id == trackId) currentVault.copy(rawLyrics = rawLyrics) else currentVault,
+                activeVaultTrack = if (currentVault?.id == trackId) {
+                    currentVault.copy(
+                        rawLyrics = rawLyrics,
+                        lyricsUri = lyricsUri,
+                        isManualLyrics = isManual
+                    )
+                } else currentVault,
                 vaultLyrics = parsedVaultLyrics,
                 vaultActiveLyricIndex = if (isCurrentVaultTrack) {
                     LyricsParser.findActiveIndex(parsedVaultLyrics, updatedVaultPos)
@@ -2511,14 +2784,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val newlyAdded = mutableListOf<Track>()
             var skippedDuplicateCount = 0
 
-            for ((audioUri, companionLyrics) in parsedBatch.audioEntries) {
+            for (entry in parsedBatch.audioEntries) {
+                val audioUri = entry.audioUri
                 if (audioUri.toString() in existingUris) {
                     skippedDuplicateCount++
                     continue
                 }
                 val track = repository.importAudioFromUri(
                     uri = audioUri,
-                    companionLyrics = companionLyrics,
+                    companionLyrics = entry.companionLyrics,
+                    companionLyricsUri = entry.companionLyricsUri,
                     isVaultPrivate = true
                 )
                 if (track != null) {
@@ -2530,13 +2805,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             var matchedOrphanCount = 0
             if (orphanLyrics.isNotEmpty()) {
                 currentVaultList = currentVaultList.map { track ->
-                    val titleNorm = track.title.trim().lowercase()
-                    val matchedLrc = orphanLyrics[titleNorm]
-                        ?: orphanLyrics.entries.firstOrNull { titleNorm.contains(it.key) || it.key.contains(titleNorm) }?.value
-                    if (matchedLrc != null) {
-                        matchedOrphanCount++
-                        track.copy(rawLyrics = matchedLrc)
-                    } else track
+                    if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
+                        track
+                    } else {
+                        val baseKey = strictTrackBaseNameKey(track)
+                        val matchedLrc = orphanLyrics[baseKey]
+                        if (matchedLrc != null) {
+                            matchedOrphanCount++
+                            track.copy(
+                                rawLyrics = matchedLrc.rawLyrics,
+                                lyricsUri = matchedLrc.uriString,
+                                isManualLyrics = false
+                            )
+                        } else track
+                    }
                 }
             }
 
@@ -2548,13 +2830,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
+            val autoMatchedNewCount = newlyAdded.count { !it.rawLyrics.isNullOrBlank() }
             val msg = when {
                 newlyAdded.isNotEmpty() && skippedDuplicateCount > 0 ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault ($skippedDuplicateCount sudah ada)."
+                newlyAdded.isNotEmpty() && autoMatchedNewCount > 0 ->
+                    "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault dengan $autoMatchedNewCount lirik .LRC otomatis."
                 newlyAdded.isNotEmpty() ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault. Lagu tidak muncul di daftar utama."
                 matchedOrphanCount > 0 ->
-                    "Berhasil menghubungkan $matchedOrphanCount file lirik ke lagu di Vault."
+                    "Berhasil menghubungkan $matchedOrphanCount file lirik .LRC ke lagu di Vault."
                 skippedDuplicateCount > 0 ->
                     "Lagu yang dipilih sudah ada di dalam Vault."
                 else ->
@@ -2873,6 +3158,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isPrivateVault = true
         )
         persistVaultPlaybackStateAsync()
+        refreshTrackLyricsAsync(track, isVault = true)
     }
 
     fun toggleVaultPlayPause() {

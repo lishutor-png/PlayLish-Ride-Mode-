@@ -147,9 +147,19 @@ fun MainPlayerScreen(
         viewModel.onVaultDocumentPickerResult(uris)
     }
 
-    // File Picker for importing LRC/TXT lyrics directly
+    // File Picker for importing LRC/TXT lyrics directly with persistable permission
     val lyricsFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = object : ActivityResultContracts.OpenDocument() {
+            override fun createIntent(context: Context, input: Array<String>): Intent {
+                return super.createIntent(context, input).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
+            }
+        }
     ) { uri ->
         if (uri == null) {
             viewModel.onVaultDocumentPickerCancelled()
@@ -165,6 +175,30 @@ fun MainPlayerScreen(
             } else {
                 viewModel.onVaultDocumentPickerCancelled()
             }
+        }
+    }
+
+    // SAF Folder Picker (ACTION_OPEN_DOCUMENT_TREE) for auto-matching .lrc files inside user-selected folder
+    val lrcFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = object : ActivityResultContracts.OpenDocumentTree() {
+            override fun createIntent(context: Context, input: android.net.Uri?): Intent {
+                return super.createIntent(context, input).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                }
+            }
+        }
+    ) { treeUri ->
+        if (treeUri == null) {
+            viewModel.onVaultDocumentPickerCancelled()
+        } else {
+            viewModel.onLrcFolderSelected(
+                treeUri = treeUri,
+                forVaultOnly = uiState.isVaultUnlocked && uiState.isVaultScreenOpen
+            )
         }
     }
 
@@ -606,6 +640,12 @@ fun MainPlayerScreen(
                             lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
                         }
                     },
+                    onPickLyricsFolder = {
+                        if (isViewingVault) {
+                            viewModel.beginVaultDocumentPicker()
+                        }
+                        lrcFolderPickerLauncher.launch(null)
+                    },
                     onPasteLyrics = {
                         activePlayerTrack?.let {
                             viewModel.promptImportLyrics(it)
@@ -648,6 +688,12 @@ fun MainPlayerScreen(
                                 viewModel.beginVaultDocumentPicker()
                             }
                             lyricsFilePickerLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                        },
+                        onPickLyricsFolder = {
+                            if (isViewingVault) {
+                                viewModel.beginVaultDocumentPicker()
+                            }
+                            lrcFolderPickerLauncher.launch(null)
                         },
                         onPasteLyrics = {
                             viewModel.promptImportLyrics(currentTrack)
@@ -726,6 +772,7 @@ fun MainPlayerScreen(
                 isScanningDevice = uiState.isScanningDevice,
                 totalTracksCount = allTracksList.size,
                 onScanDevice = { requestStoragePermissionAndScan() },
+                onPickLyricsFolder = { lrcFolderPickerLauncher.launch(null) },
                 onPromptDeleteAllTracks = { viewModel.promptDeleteAllTracks() },
                 onDismiss = { viewModel.setShowSettingsDialog(false) }
             )

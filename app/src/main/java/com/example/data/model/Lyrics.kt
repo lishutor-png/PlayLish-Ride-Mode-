@@ -9,20 +9,24 @@ data class LyricLine(
 )
 
 object LyricsParser {
-    private val LRC_PATTERN = Pattern.compile("\\[(\\d{2}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)")
+    private val TIME_TAG_PATTERN = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+    private val META_TAG_PATTERN = Pattern.compile("^\\[(ti|ar|al|au|by|offset|re|ve|length):.*\\]$", Pattern.CASE_INSENSITIVE)
 
     fun parse(rawLrc: String?): List<LyricLine> {
         if (rawLrc.isNullOrBlank()) return emptyList()
 
-        val lines = rawLrc.lines()
+        val cleanedRaw = rawLrc.removePrefix("\uFEFF")
+        val lines = cleanedRaw.lines()
         val syncedList = mutableListOf<LyricLine>()
 
         for (line in lines) {
             val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
+            if (trimmed.isEmpty() || META_TAG_PATTERN.matcher(trimmed).matches()) continue
 
-            val matcher = LRC_PATTERN.matcher(trimmed)
-            if (matcher.matches()) {
+            val matcher = TIME_TAG_PATTERN.matcher(trimmed)
+            val timestamps = mutableListOf<Long>()
+            var lastMatchEnd = 0
+            while (matcher.find()) {
                 val minutes = matcher.group(1)?.toLongOrNull() ?: 0L
                 val seconds = matcher.group(2)?.toLongOrNull() ?: 0L
                 val millisPart = matcher.group(3)
@@ -32,10 +36,15 @@ object LyricsParser {
                     millisPart.length == 2 -> millisPart.toLong() * 10
                     else -> millisPart.take(3).toLong()
                 }
+                timestamps.add((minutes * 60 + seconds) * 1000 + millis)
+                lastMatchEnd = matcher.end()
+            }
 
-                val totalMs = (minutes * 60 + seconds) * 1000 + millis
-                val lyricText = matcher.group(4)?.trim() ?: ""
-                syncedList.add(LyricLine(totalMs, lyricText, isSynced = true))
+            if (timestamps.isNotEmpty()) {
+                val lyricText = trimmed.substring(lastMatchEnd).trim()
+                for (ts in timestamps) {
+                    syncedList.add(LyricLine(ts, lyricText, isSynced = true))
+                }
             }
         }
 
@@ -47,7 +56,7 @@ object LyricsParser {
         val plainList = mutableListOf<LyricLine>()
         for (line in lines) {
             val trimmed = line.trim()
-            if (trimmed.isNotEmpty()) {
+            if (trimmed.isNotEmpty() && !META_TAG_PATTERN.matcher(trimmed).matches()) {
                 plainList.add(LyricLine(timestampMs = -1L, text = trimmed, isSynced = false))
             }
         }
