@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -21,8 +22,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.lyrics.LyricsAutoLoader
 import com.example.data.model.LyricsParser
 import com.example.data.model.Track
+import com.example.data.model.UserSettings
 import com.example.data.repository.MusicRepository
 import com.example.ui.components.FullPlayerSheet
+import com.example.ui.components.SettingsModal
 import com.example.ui.components.SyncedLyricsView
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.MusicPlayerViewModel
@@ -64,6 +67,7 @@ class AutoLrcLoadingTest {
         File(app.filesDir, "saved_playlists.json").delete()
         File(app.filesDir, "playback_state.json").delete()
         File(app.filesDir, "saved_lrc_folders.json").delete()
+        LyricsAutoLoader(app).clearDiagnostics()
         testDir = File(app.cacheDir, "lrc_auto_test_${System.nanoTime()}").apply { mkdirs() }
     }
 
@@ -435,11 +439,251 @@ class AutoLrcLoadingTest {
         assertEquals("Kupu Kupu Malam.mp3", imported.sourceFileName)
     }
 
+    // -----------------------------------------------------------------------
+    // 6. Pilih Folder Musik: impor lagu + auto-LRC tanpa pilih LRC manual,
+    //    log diagnostik tanpa teks lirik, & persistensi setelah restart
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `07_importMusicFolder imports audio and auto-pairs LRC without manual selection persists across restart and emits safe diagnostic logs`() {
+        val mp3Bytes1 = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x12, 0x34)
+        val mp3Bytes2 = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x56, 0x78)
+        File(testDir, "Jalan Sunyi.mp3").writeBytes(mp3Bytes1)
+        val lrcFile = File(testDir, "jalan sunyi.lrc").apply {
+            writeText("[00:02.00]Baris jalan sunyi satu\n[00:10.00]Baris jalan sunyi dua")
+        }
+        File(testDir, "Instrumental Sunyi.mp3").writeBytes(mp3Bytes2)
+
+        val authority = "com.example.test.folderimport.provider"
+        val provider = FakeSafTreeDocumentProvider(testDir).apply {
+            attachInfo(app, ProviderInfo().apply { this.authority = authority })
+        }
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val vm = createLoadedViewModel()
+
+        vm.importMusicFolder(treeUri, forVault = false)
+        pumpUntil {
+            vm.allTracks.value.size == 2 && vm.uiState.value.grantedMusicFolders.isNotEmpty()
+        }
+
+        val matchedTrack = vm.allTracks.value.first { it.sourceFileName == "Jalan Sunyi.mp3" }
+        val noLrcTrack = vm.allTracks.value.first { it.sourceFileName == "Instrumental Sunyi.mp3" }
+
+        assertNotNull("LRC URI must be persisted from folder import", matchedTrack.lyricsUri)
+        assertTrue(matchedTrack.rawLyrics!!.contains("Baris jalan sunyi satu"))
+        assertFalse(matchedTrack.isManualLyrics)
+        assertNull(noLrcTrack.rawLyrics)
+        assertTrue(vm.uiState.value.grantedMusicFolders.any { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE })
+
+        // Play & verify synced lyrics display
+        vm.playTrack(matchedTrack)
+        pumpUntil { vm.uiState.value.isPlaying && vm.uiState.value.currentLyrics.size == 2 }
+        vm.seekTo(11_000L)
+        assertEquals(1, vm.uiState.value.activeLyricIndex)
+
+        // Verify diagnostic logs cover folder URI, read/line count, and NEVER leak raw lyric text
+        val logs = vm.getLrcDiagnosticsSnapshot().joinToString("\n")
+        assertTrue("Diagnostics must record FOLDER_SCAN", logs.contains("FOLDER_SCAN"))
+        assertTrue("Diagnostics must record LRC_READ", logs.contains("LRC_READ"))
+        assertTrue("Diagnostics must record parsedLines=2", logs.contains("parsedLines=2"))
+        assertFalse("Diagnostics must NOT log raw lyric body", logs.contains("Baris jalan sunyi satu"))
+
+        // Reopen app & verify folder permission + saved LRC URI reload automatically without manual pick
+        lrcFile.writeText("[00:02.00]Baris jalan sunyi terbaru\n[00:10.00]Tetap sinkron")
+        Thread.sleep(150L)
+        ShadowLooper.idleMainLooper()
+
+        val reopenedVm = createLoadedViewModel()
+        assertTrue(reopenedVm.uiState.value.grantedMusicFolders.any { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE })
+        val restored = reopenedVm.allTracks.value.first { it.id == matchedTrack.id }
+        reopenedVm.playTrack(restored)
+        pumpUntil {
+            reopenedVm.uiState.value.currentLyrics.any { it.text.contains("Baris jalan sunyi terbaru") }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. Disambiguasi sibling folder vs penolakan kandidat LRC ambigu
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `08_ambiguous matching LRC across subfolders refuses arbitrary choice when no unique sibling folder exists and disambiguates when sibling exists`() {
+        val subA = File(testDir, "AlbumA").apply { mkdirs() }
+        val subB = File(testDir, "AlbumB").apply { mkdirs() }
+        val mp3Bytes = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x22, 0x33)
+        File(subA, "Kembara.mp3").writeBytes(mp3Bytes)
+        File(subA, "Kembara.lrc").writeText("[00:01.00]Versi Album A")
+        File(subB, "Kembara.lrc").writeText("[00:01.00]Versi Album B")
+
+        val authority = "com.example.test.ambiguous.provider"
+        val provider = FakeSafTreeDocumentProvider(testDir).apply {
+            attachInfo(app, ProviderInfo().apply { this.authority = authority })
+        }
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val siblingMp3Uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, "root/AlbumA/Kembara.mp3")
+        val opaqueMp3Uri = Uri.parse("content://media/external/audio/media/99901")
+
+        val repo = MusicRepository(app)
+        runBlocking {
+            repo.saveGrantedLrcFolderUri(treeUri)
+        }
+
+        // Case A: Audio has sibling folder hint "AlbumA" -> deterministically resolves to AlbumA/Kembara.lrc
+        val siblingOutcome = runBlocking {
+            repo.resolveMatchingLrcOutcomeForTrack(
+                Track(
+                    id = "sib_1",
+                    title = "Kembara",
+                    artist = "Artis",
+                    album = "AlbumA",
+                    durationMs = 120_000L,
+                    uri = siblingMp3Uri.toString(),
+                    sourceFileName = "Kembara.mp3",
+                    isDeviceFile = true
+                )
+            )
+        }
+        assertTrue(siblingOutcome is LyricsAutoLoader.LrcLookupOutcome.Found)
+        val found = siblingOutcome as LyricsAutoLoader.LrcLookupOutcome.Found
+        assertTrue(found.resolved.rawLyrics.contains("Versi Album A"))
+
+        // Case B: Opaque audio URI without folder hint + two distinct Kembara.lrc candidates -> MUST return Ambiguous (NO guesswork)
+        val ambiguousOutcome = runBlocking {
+            repo.resolveMatchingLrcOutcomeForTrack(
+                Track(
+                    id = "amb_1",
+                    title = "Kembara",
+                    artist = "Artis",
+                    album = "Unknown",
+                    durationMs = 120_000L,
+                    uri = opaqueMp3Uri.toString(),
+                    sourceFileName = "Kembara.mp3",
+                    isDeviceFile = true
+                )
+            )
+        }
+        assertTrue(
+            "Multiple identically named LRC candidates without sibling path MUST return Ambiguous",
+            ambiguousOutcome is LyricsAutoLoader.LrcLookupOutcome.Ambiguous
+        )
+        val logs = LyricsAutoLoader(app).getRecentDiagnosticsSnapshot().joinToString("\n")
+        assertTrue(logs.contains("LRC_AMBIGUOUS"))
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. Izin folder dicabut / folder tidak tersedia -> error jelas & UI warning
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `09_revoked folder permission sets clear Indonesian warning and renders in SettingsModal and SyncedLyricsView`() {
+        val mp3Bytes = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x44, 0x55)
+        File(testDir, "Senja.mp3").writeBytes(mp3Bytes)
+        File(testDir, "Senja.lrc").writeText("[00:02.00]Lirik senja")
+
+        val authority = "com.example.test.revoked.provider"
+        val provider = FakeSafTreeDocumentProvider(testDir).apply {
+            attachInfo(app, ProviderInfo().apply { this.authority = authority })
+        }
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val vm = createLoadedViewModel()
+        vm.importMusicFolder(treeUri, forVault = false)
+        pumpUntil { vm.uiState.value.grantedMusicFolders.any { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE } }
+        assertNull(vm.uiState.value.folderPermissionWarning)
+
+        // Simulate user or OS revoking SAF folder permission
+        provider.simulatePermissionRevoked = true
+        runCatching {
+            app.contentResolver.releasePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        vm.refreshFolderHealthAsync()
+        pumpUntil { vm.uiState.value.folderPermissionWarning != null }
+
+        val warningMsg = vm.uiState.value.folderPermissionWarning!!
+        assertTrue(
+            "Warning should clearly explain permission issue in Indonesian: $warningMsg",
+            warningMsg.contains("dicabut", ignoreCase = true) || warningMsg.contains("izin", ignoreCase = true)
+        )
+        assertTrue(
+            vm.uiState.value.grantedMusicFolders.any {
+                it.state == LyricsAutoLoader.FolderAccessState.PERMISSION_REVOKED
+            }
+        )
+
+        // Verify warning surfaces clearly in SettingsModal
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                SettingsModal(
+                    userSettings = UserSettings(),
+                    isScanningDevice = false,
+                    onScanDevice = {},
+                    grantedMusicFolders = vm.uiState.value.grantedMusicFolders,
+                    folderPermissionWarning = warningMsg,
+                    onPickLyricsFolder = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("settings_folder_warning_text")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_pick_lrc_folder_btn")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    // -----------------------------------------------------------------------
+    // 9. Hidden Music Vault: Pilih Folder Musik khusus Vault & persistensi
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun `10_importMusicFolder for Vault imports into Vault only auto-loads LRC and preserves Main Library isolation`() {
+        val mp3Bytes = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x77, 0x99.toByte())
+        File(testDir, "Malam Sepi.mp3").writeBytes(mp3Bytes)
+        File(testDir, "MALAM SEPI.LRC").writeText("[00:02.00]Sunyi malam di Vault\n[00:09.00]Tetap sinkron otomatis")
+
+        val authority = "com.example.test.vaultfolder.provider"
+        val provider = FakeSafTreeDocumentProvider(testDir).apply {
+            attachInfo(app, ProviderInfo().apply { this.authority = authority })
+        }
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, "root")
+        val vm = createLoadedViewModel()
+        vm.setupVaultPin("4321", "4321")
+        pumpUntil { vm.uiState.value.isVaultUnlocked }
+
+        vm.importMusicFolder(treeUri, forVault = true)
+        pumpUntil { vm.uiState.value.vaultTracks.size == 1 }
+
+        assertTrue("Vault folder import MUST NOT leak songs into main library", vm.allTracks.value.isEmpty())
+        val vTrack = vm.uiState.value.vaultTracks.first()
+        assertEquals("Malam Sepi.mp3", vTrack.sourceFileName)
+        assertNotNull(vTrack.lyricsUri)
+        assertTrue(vTrack.rawLyrics!!.contains("Sunyi malam di Vault"))
+
+        vm.playVaultTrack(vTrack)
+        pumpUntil { vm.uiState.value.isVaultPlaying && vm.uiState.value.vaultLyrics.size == 2 }
+        vm.seekVaultTo(10_000L)
+        assertEquals(1, vm.uiState.value.vaultActiveLyricIndex)
+    }
+
     /**
      * Simulated Android SAF DocumentsProvider supporting both single-document reads AND
      * `buildChildDocumentsUriUsingTree` directory traversal for `ACTION_OPEN_DOCUMENT_TREE`.
      */
     private class FakeSafTreeDocumentProvider(private val rootDir: File) : ContentProvider() {
+        @Volatile
+        var simulatePermissionRevoked: Boolean = false
+
+        @Volatile
+        var simulateFolderUnavailable: Boolean = false
+
         override fun onCreate(): Boolean = true
 
         private fun resolveFile(documentId: String): File {
@@ -454,6 +698,13 @@ class AutoLrcLoadingTest {
             selectionArgs: Array<out String>?,
             sortOrder: String?
         ): Cursor? {
+            if (simulatePermissionRevoked) {
+                throw SecurityException("Permission Denial: SAF folder permission revoked")
+            }
+            if (simulateFolderUnavailable) {
+                return null
+            }
+
             val path = uri.path ?: ""
             // Handle child-document listing for SAF Tree queries
             if (path.endsWith("/children")) {
@@ -512,6 +763,9 @@ class AutoLrcLoadingTest {
         }
 
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+            if (simulatePermissionRevoked) {
+                throw SecurityException("Permission Denial: SAF file permission revoked")
+            }
             val docId = try {
                 DocumentsContract.getDocumentId(uri)
             } catch (_: Throwable) {

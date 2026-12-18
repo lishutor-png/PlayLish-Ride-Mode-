@@ -125,6 +125,7 @@ fun FullPlayerSheet(
     onImportLyrics: () -> Unit = {},
     onPickLyricsFolder: () -> Unit = {},
     onPasteLyrics: () -> Unit = {},
+    folderPermissionWarning: String? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onClose: () -> Unit,
@@ -886,11 +887,13 @@ fun FullPlayerSheet(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Pilih file .LRC secara manual, izinkan akses folder musik untuk pemuatan otomatis, atau tempel teks lirik.",
+                                    text = folderPermissionWarning
+                                        ?: "Pilih file .LRC secara manual, pilih folder musik untuk pemuatan otomatis, atau tempel teks lirik.",
                                     fontFamily = OutfitFontFamily,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
-                                    color = TextMuted
+                                    color = if (folderPermissionWarning != null) SportOrange else TextMuted,
+                                    modifier = Modifier.testTag("full_player_lyrics_folder_hint")
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
                                 Row(
@@ -972,7 +975,7 @@ fun FullPlayerSheet(
                                         horizontalArrangement = Arrangement.Center
                                     ) {
                                         Text(
-                                            text = "Cari Otomatis dari Folder (.LRC)",
+                                            text = "Pilih Folder Musik",
                                             fontFamily = RajdhaniFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,

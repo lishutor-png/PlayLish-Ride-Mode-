@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material3.Button
@@ -198,6 +199,30 @@ fun MainPlayerScreen(
             viewModel.onLrcFolderSelected(
                 treeUri = treeUri,
                 forVaultOnly = uiState.isVaultUnlocked && uiState.isVaultScreenOpen
+            )
+        }
+    }
+
+    // SAF Music Folder Picker (ACTION_OPEN_DOCUMENT_TREE) to import audio files & auto-pair matching .lrc files
+    val musicFolderPickerLauncher = rememberLauncherForActivityResult(
+        contract = object : ActivityResultContracts.OpenDocumentTree() {
+            override fun createIntent(context: Context, input: android.net.Uri?): Intent {
+                return super.createIntent(context, input).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                }
+            }
+        }
+    ) { treeUri ->
+        if (treeUri == null) {
+            viewModel.onVaultDocumentPickerCancelled()
+        } else {
+            viewModel.importMusicFolder(
+                treeUri = treeUri,
+                forVault = uiState.isVaultUnlocked && uiState.isVaultScreenOpen
             )
         }
     }
@@ -376,6 +401,32 @@ fun MainPlayerScreen(
                                     }
                                 }
                             }
+                            if (uiState.selectedPlaylistId == null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { musicFolderPickerLauncher.launch(null) },
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, SportOrange.copy(alpha = 0.7f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("empty_state_pick_folder_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        tint = SportOrange,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Pilih Folder Musik",
+                                        fontFamily = RajdhaniFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SportOrange,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -432,6 +483,29 @@ fun MainPlayerScreen(
                                         onDismissRequest = { showCollectionMenu = false },
                                         containerColor = SportCardSurface
                                     ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Pilih Folder Musik (.MP3 & .LRC)",
+                                                    fontFamily = OutfitFontFamily,
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 13.sp,
+                                                    color = SportOrange
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.FolderOpen,
+                                                    contentDescription = "Pilih Folder Musik",
+                                                    tint = SportOrange
+                                                )
+                                            },
+                                            onClick = {
+                                                showCollectionMenu = false
+                                                musicFolderPickerLauncher.launch(null)
+                                            },
+                                            modifier = Modifier.testTag("menu_pick_music_folder_btn")
+                                        )
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -542,10 +616,15 @@ fun MainPlayerScreen(
                     loudnessNormalizationActive = uiState.loudnessNormalizationActive,
                     mainLibraryTracks = allTracksList,
                     vaultStatusMessage = uiState.vaultStatusMessage,
+                    folderPermissionWarning = uiState.folderPermissionWarning,
                     onClearStatusMessage = { viewModel.clearVaultStatusMessage() },
                     onAddFromStorage = {
                         viewModel.beginVaultDocumentPicker()
                         vaultFilePickerLauncher.launch(arrayOf("audio/*", "*/*"))
+                    },
+                    onPickMusicFolder = {
+                        viewModel.beginVaultDocumentPicker()
+                        musicFolderPickerLauncher.launch(null)
                     },
                     onMoveFromMainLibrary = { track ->
                         viewModel.addTrackToVaultFromMainLibrary(track)
@@ -652,6 +731,7 @@ fun MainPlayerScreen(
                             viewModel.setShowPasteLyricsDialog(true)
                         }
                     },
+                    folderPermissionWarning = uiState.folderPermissionWarning,
                     isFavorite = if (isViewingVault) {
                         activePlayerTrack?.id in uiState.vaultFavoriteTrackIds
                     } else {
@@ -698,7 +778,8 @@ fun MainPlayerScreen(
                         onPasteLyrics = {
                             viewModel.promptImportLyrics(currentTrack)
                             viewModel.setShowPasteLyricsDialog(true)
-                        }
+                        },
+                        folderPermissionWarning = uiState.folderPermissionWarning
                     )
                 }
             }
@@ -772,7 +853,9 @@ fun MainPlayerScreen(
                 isScanningDevice = uiState.isScanningDevice,
                 totalTracksCount = allTracksList.size,
                 onScanDevice = { requestStoragePermissionAndScan() },
-                onPickLyricsFolder = { lrcFolderPickerLauncher.launch(null) },
+                onPickLyricsFolder = { musicFolderPickerLauncher.launch(null) },
+                grantedMusicFolders = uiState.grantedMusicFolders,
+                folderPermissionWarning = uiState.folderPermissionWarning,
                 onPromptDeleteAllTracks = { viewModel.promptDeleteAllTracks() },
                 onDismiss = { viewModel.setShowSettingsDialog(false) }
             )
@@ -880,11 +963,16 @@ fun MainPlayerScreen(
                 statusText.startsWith("Lagu yang identik")
             val isNoFilesNotice = statusText.startsWith("Tidak ditemukan")
             val isCollectionClearedNotice = statusText.startsWith("Semua lagu berhasil dihapus")
+            val isFolderPermissionNotice = statusText.contains("dicabut") ||
+                statusText.contains("tidak lagi tersedia") ||
+                statusText.contains("tidak dapat diakses") ||
+                statusText.contains("tidak ditemukan")
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { viewModel.clearImportStatusMessage() },
                 title = {
                     Text(
                         text = when {
+                            isFolderPermissionNotice -> "Izin Folder Musik"
                             isCollectionClearedNotice -> "Koleksi Dikosongkan"
                             isDuplicateNotice -> "Lagu Duplikat Terdeteksi"
                             isNoFilesNotice -> "Info Pemindaian"
@@ -893,6 +981,7 @@ fun MainPlayerScreen(
                         fontFamily = RajdhaniFontFamily,
                         fontWeight = FontWeight.Bold,
                         color = when {
+                            isFolderPermissionNotice -> SportOrange
                             isCollectionClearedNotice -> SportOrange
                             isDuplicateNotice -> SportOrange
                             isNoFilesNotice -> SportCyan

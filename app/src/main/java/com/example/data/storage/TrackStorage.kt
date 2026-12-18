@@ -336,16 +336,50 @@ class TrackStorage(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    data class PersistedMusicFolder(
+        val uriString: String,
+        val displayName: String,
+        val grantedAtEpochMs: Long = System.currentTimeMillis(),
+        val persistedViaFramework: Boolean = false
+    )
+
     private val lrcFolderUrisFile = File(context.filesDir, "saved_lrc_folders.json")
 
-    suspend fun loadLrcFolderTreeUris(): List<String> = withContext(Dispatchers.IO) {
+    suspend fun loadPersistedMusicFolders(): List<PersistedMusicFolder> = withContext(Dispatchers.IO) {
         if (!lrcFolderUrisFile.exists()) return@withContext emptyList()
         try {
-            val arr = JSONArray(lrcFolderUrisFile.readText())
-            val out = mutableListOf<String>()
+            val raw = lrcFolderUrisFile.readText()
+            if (raw.isBlank()) return@withContext emptyList()
+            val arr = JSONArray(raw)
+            val out = mutableListOf<PersistedMusicFolder>()
+            val seen = mutableSetOf<String>()
             for (i in 0 until arr.length()) {
-                val item = arr.optString(i, "")
-                if (item.isNotBlank() && item !in out) out.add(item)
+                val item = arr.opt(i)
+                val folder = when (item) {
+                    is JSONObject -> {
+                        val uriStr = item.optString("uriString", "")
+                        if (uriStr.isBlank()) null
+                        else PersistedMusicFolder(
+                            uriString = uriStr,
+                            displayName = item.optString("displayName", "Folder Musik"),
+                            grantedAtEpochMs = item.optLong("grantedAtEpochMs", System.currentTimeMillis()),
+                            persistedViaFramework = item.optBoolean("persistedViaFramework", false)
+                        )
+                    }
+                    is String -> {
+                        if (item.isBlank()) null
+                        else PersistedMusicFolder(
+                            uriString = item,
+                            displayName = android.net.Uri.decode(item).substringAfterLast(':').substringAfterLast('/').ifBlank { "Folder Musik" },
+                            grantedAtEpochMs = System.currentTimeMillis(),
+                            persistedViaFramework = false
+                        )
+                    }
+                    else -> null
+                }
+                if (folder != null && seen.add(folder.uriString)) {
+                    out.add(folder)
+                }
             }
             out
         } catch (_: Exception) {
@@ -353,16 +387,49 @@ class TrackStorage(private val context: Context) {
         }
     }
 
-    suspend fun addLrcFolderTreeUri(treeUriString: String): List<String> = withContext(Dispatchers.IO) {
-        val current = loadLrcFolderTreeUris().toMutableList()
-        if (treeUriString.isNotBlank() && treeUriString !in current) {
-            current.add(treeUriString)
-            try {
-                val arr = JSONArray()
-                current.forEach { arr.put(it) }
-                lrcFolderUrisFile.writeText(arr.toString())
-            } catch (_: Exception) {}
+    suspend fun savePersistedMusicFolders(folders: List<PersistedMusicFolder>) = withContext(Dispatchers.IO) {
+        try {
+            val arr = JSONArray()
+            folders.distinctBy { it.uriString }.forEach { folder ->
+                arr.put(
+                    JSONObject().apply {
+                        put("uriString", folder.uriString)
+                        put("displayName", folder.displayName)
+                        put("grantedAtEpochMs", folder.grantedAtEpochMs)
+                        put("persistedViaFramework", folder.persistedViaFramework)
+                    }
+                )
+            }
+            lrcFolderUrisFile.writeText(arr.toString())
+        } catch (_: Exception) {}
+    }
+
+    suspend fun addOrUpdateMusicFolder(folder: PersistedMusicFolder): List<PersistedMusicFolder> = withContext(Dispatchers.IO) {
+        val current = loadPersistedMusicFolders().toMutableList()
+        val idx = current.indexOfFirst { it.uriString == folder.uriString }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = folder.copy(
+                persistedViaFramework = folder.persistedViaFramework || prev.persistedViaFramework
+            )
+        } else if (folder.uriString.isNotBlank()) {
+            current.add(folder)
         }
+        savePersistedMusicFolders(current)
         current
+    }
+
+    suspend fun loadLrcFolderTreeUris(): List<String> = withContext(Dispatchers.IO) {
+        loadPersistedMusicFolders().map { it.uriString }
+    }
+
+    suspend fun addLrcFolderTreeUri(treeUriString: String): List<String> = withContext(Dispatchers.IO) {
+        val label = android.net.Uri.decode(treeUriString).substringAfterLast(':').substringAfterLast('/').ifBlank { "Folder Musik" }
+        addOrUpdateMusicFolder(
+            PersistedMusicFolder(
+                uriString = treeUriString,
+                displayName = label
+            )
+        ).map { it.uriString }
     }
 }

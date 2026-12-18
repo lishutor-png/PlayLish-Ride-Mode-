@@ -77,6 +77,7 @@ fun SyncedLyricsView(
     onImportLyrics: () -> Unit = {},
     onPickLyricsFolder: () -> Unit = {},
     onPasteLyrics: () -> Unit = {},
+    folderPermissionWarning: String? = null,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -337,12 +338,14 @@ fun SyncedLyricsView(
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 Text(
-                                    text = "Tidak ditemukan file lirik untuk lagu ini. Pilih file .LRC / .TXT dari penyimpanan atau tempel teks lirik langsung.",
+                                    text = folderPermissionWarning
+                                        ?: "Tidak ditemukan file lirik untuk lagu ini. Pilih file .LRC / .TXT manual, pilih folder musik untuk pemuatan otomatis, atau tempel teks lirik.",
                                     fontFamily = OutfitFontFamily,
                                     fontSize = 14.sp,
-                                    color = Color(0xFFD1D5DB),
+                                    color = if (folderPermissionWarning != null) SportOrange else Color(0xFFD1D5DB),
                                     textAlign = TextAlign.Center,
-                                    lineHeight = 21.sp
+                                    lineHeight = 21.sp,
+                                    modifier = Modifier.testTag("lyrics_empty_hint")
                                 )
 
                                 Spacer(modifier = Modifier.height(22.dp))
@@ -378,7 +381,7 @@ fun SyncedLyricsView(
                                         .testTag("lyrics_pick_folder_btn")
                                 ) {
                                     Text(
-                                        text = "Pilih Folder Lirik (.LRC)",
+                                        text = "Pilih Folder Musik",
                                         fontFamily = RajdhaniFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,

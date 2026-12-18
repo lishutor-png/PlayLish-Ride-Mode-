@@ -41,16 +41,21 @@ class MusicRepository(private val context: Context) {
     suspend fun queryDeviceAudio(excludedUris: Set<String> = emptySet()): List<Track> = withContext(Dispatchers.IO) {
         val deviceTracks = mutableListOf<Track>()
         val contentResolver: ContentResolver = context.contentResolver
+        val persistedFolders = storage.loadPersistedMusicFolders()
 
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DATA,
-            MediaStore.Audio.Media.ALBUM_ID
-        )
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.DATA)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            }
+        }.toTypedArray()
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         val sortOrder = "${MediaStore.Audio.Media.TITLE} ASC"
@@ -70,8 +75,12 @@ class MusicRepository(private val context: Context) {
                 val artistCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val albumCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durationCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val dataCol = it.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                val dataCol = it.getColumnIndex(MediaStore.Audio.Media.DATA)
                 val albumIdCol = it.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                val displayNameCol = it.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    it.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                } else -1
 
                 while (it.moveToNext()) {
                     val id = it.getLong(idCol)
@@ -79,25 +88,41 @@ class MusicRepository(private val context: Context) {
                     val artist = it.getString(artistCol) ?: "Unknown Artist"
                     val album = it.getString(albumCol) ?: "Unknown Album"
                     val duration = it.getLong(durationCol)
-                    val filePath = it.getString(dataCol) ?: ""
+                    val filePath = if (dataCol >= 0) it.getString(dataCol) ?: "" else ""
                     val albumId = if (albumIdCol >= 0) it.getLong(albumIdCol) else -1L
+                    val mediaDisplayName = if (displayNameCol >= 0) it.getString(displayNameCol) else null
+                    val relativePath = if (relPathCol >= 0) it.getString(relPathCol) else null
 
                     if (duration > 5000) { // filter out short notifications
-                        val uri = Uri.withAppendedPath(
+                        val contentUri = Uri.withAppendedPath(
                             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                             id.toString()
-                        ).toString()
+                        )
+                        val uri = contentUri.toString()
 
                         if (uri in excludedUris) {
                             continue
                         }
 
-                        val extension = if (filePath.contains(".")) {
-                            filePath.substringAfterLast(".").uppercase()
-                        } else "MP3"
+                        val sourceFile = mediaDisplayName?.takeIf { n -> n.isNotBlank() }
+                            ?: java.io.File(filePath).name.takeIf { n -> n.isNotBlank() }
+
+                        val extension = when {
+                            !sourceFile.isNullOrBlank() && sourceFile.contains('.') ->
+                                sourceFile.substringAfterLast('.').uppercase()
+                            filePath.contains('.') ->
+                                filePath.substringAfterLast('.').uppercase()
+                            else -> "MP3"
+                        }
 
                         val isHiRes = extension in listOf("FLAC", "WAV", "ALAC", "DSD", "AIFF")
                         val resolvedLyrics = lyricsAutoLoader.findMatchingLrcForFilePath(filePath)
+                            ?: lyricsAutoLoader.findMatchingLrcForAudioUri(
+                                audioUri = contentUri,
+                                knownFileName = sourceFile ?: title,
+                                persistedFolders = persistedFolders,
+                                preferredRelativePath = relativePath
+                            )
                         val albumArtUri = if (albumId > 0) {
                             android.content.ContentUris.withAppendedId(
                                 Uri.parse("content://media/external/audio/albumart"),
@@ -122,7 +147,7 @@ class MusicRepository(private val context: Context) {
                                 isHiRes = isHiRes,
                                 rawLyrics = resolvedLyrics?.rawLyrics,
                                 lyricsUri = resolvedLyrics?.lyricsUri,
-                                sourceFileName = java.io.File(filePath).name.takeIf { it.isNotBlank() },
+                                sourceFileName = sourceFile,
                                 isManualLyrics = false,
                                 albumArtUri = albumArtUri,
                                 category = "Perangkat",
@@ -225,7 +250,7 @@ class MusicRepository(private val context: Context) {
             }
 
             val isHiRes = format in listOf("FLAC", "WAV", "ALAC", "DSD")
-            val persistedTrees = storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+            val persistedFolders = storage.loadPersistedMusicFolders()
             val resolvedLrc = if (!companionLyrics.isNullOrBlank()) {
                 LyricsAutoLoader.ResolvedLyrics(
                     rawLyrics = companionLyrics,
@@ -236,7 +261,7 @@ class MusicRepository(private val context: Context) {
                 lyricsAutoLoader.findMatchingLrcForAudioUri(
                     audioUri = uri,
                     knownFileName = displayName,
-                    persistedTreeUris = persistedTrees
+                    persistedFolders = persistedFolders
                 )
             }
 
@@ -304,82 +329,129 @@ class MusicRepository(private val context: Context) {
 
     // Auto-detect lyrics from matching .lrc when imported or loaded via URI
     fun findMatchingLyricsForUri(uri: Uri, fallbackTitle: String): String? {
-        val trees = kotlinx.coroutines.runBlocking {
-            storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        val folders = kotlinx.coroutines.runBlocking {
+            storage.loadPersistedMusicFolders()
         }
         return lyricsAutoLoader.findMatchingLrcForAudioUri(
             audioUri = uri,
             knownFileName = fallbackTitle.takeIf { it.contains('.') },
-            persistedTreeUris = trees
+            persistedFolders = folders
         )?.rawLyrics
     }
 
-    suspend fun resolveMatchingLrcForTrack(track: Track): LyricsAutoLoader.ResolvedLyrics? = withContext(Dispatchers.IO) {
-        if (track.isManualLyrics) return@withContext null
+    suspend fun resolveMatchingLrcOutcomeForTrack(track: Track): LyricsAutoLoader.LrcLookupOutcome = withContext(Dispatchers.IO) {
+        if (track.isManualLyrics) return@withContext LyricsAutoLoader.LrcLookupOutcome.NotFound
 
-        val savedTrees = storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        val savedFolders = storage.loadPersistedMusicFolders()
 
-        // 1. Re-read from previously stored LRC URI if available
+        // 1. Re-read from previously stored LRC URI if available (no re-scan needed when still readable)
         val existingLrcUri = track.lyricsUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (existingLrcUri != null) {
             val refreshed = lyricsAutoLoader.readLyricsFromUri(existingLrcUri)
             if (!refreshed.isNullOrBlank()) {
-                return@withContext LyricsAutoLoader.ResolvedLyrics(
-                    rawLyrics = refreshed,
-                    lyricsUri = existingLrcUri.toString(),
-                    matchedFileName = lyricsAutoLoader.getFileNameFromUri(existingLrcUri)
+                val parsed = com.example.data.model.LyricsParser.parse(refreshed)
+                lyricsAutoLoader.recordDiagnostic(
+                    "LRC_REUSE_URI",
+                    "trackId=${track.id} lrcUri=$existingLrcUri lines=${parsed.size}"
+                )
+                return@withContext LyricsAutoLoader.LrcLookupOutcome.Found(
+                    resolved = LyricsAutoLoader.ResolvedLyrics(
+                        rawLyrics = refreshed,
+                        lyricsUri = existingLrcUri.toString(),
+                        matchedFileName = lyricsAutoLoader.getFileNameFromUri(existingLrcUri)
+                    ),
+                    lineCount = parsed.size,
+                    isSynced = com.example.data.model.LyricsParser.isSynced(parsed)
                 )
             }
         }
 
-        // 2. Otherwise search using track audio URI + source filename or granted SAF trees
+        // 2. Determine clean filename or title key (avoid numeric-only media IDs)
         val audioUri = track.uri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val uriFileName = audioUri?.let { lyricsAutoLoader.getFileNameFromUri(it) }
+            ?.takeIf { it.contains('.') || it.any(Char::isLetter) }
         val knownName = track.sourceFileName?.takeIf { it.isNotBlank() }
-            ?: audioUri?.let { lyricsAutoLoader.getFileNameFromUri(it) }
+            ?: uriFileName
             ?: track.title
 
         if (audioUri != null) {
-            lyricsAutoLoader.findMatchingLrcForAudioUri(
+            val outcome = lyricsAutoLoader.findMatchingLrcForAudioUriDetailed(
                 audioUri = audioUri,
                 knownFileName = knownName,
-                persistedTreeUris = savedTrees
-            )?.let { return@withContext it }
+                persistedFolders = savedFolders
+            )
+            if (outcome !is LyricsAutoLoader.LrcLookupOutcome.NotFound) {
+                return@withContext outcome
+            }
         }
 
-        // 3. Fallback search directly across granted SAF trees by strict basename
+        // 3. Fallback search directly across active granted SAF trees by strict basename
+        val healthList = savedFolders.map { lyricsAutoLoader.inspectFolderHealth(it) }
+        val activeTreeUris = healthList
+            .filter { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE }
+            .mapNotNull { runCatching { Uri.parse(it.uriString) }.getOrNull() }
+
         val targetBase = LyricsAutoLoader.extractNormalizedBaseName(knownName)
-        if (targetBase.isNotBlank() && savedTrees.isNotEmpty()) {
-            return@withContext lyricsAutoLoader.findMatchingLrcInTreeUris(
+        if (targetBase.isNotBlank() && activeTreeUris.isNotEmpty()) {
+            val outcome = lyricsAutoLoader.findMatchingLrcInTreeUrisDetailed(
                 targetBase = targetBase,
-                treeUris = savedTrees,
+                treeUris = activeTreeUris,
                 preferredSubPath = audioUri?.let { lyricsAutoLoader.extractRelativeFolderHint(it) }
             )
+            if (outcome !is LyricsAutoLoader.LrcLookupOutcome.NotFound) {
+                return@withContext outcome
+            }
         }
-        null
+
+        val brokenFolder = healthList.firstOrNull { it.state != LyricsAutoLoader.FolderAccessState.ACTIVE }
+        if (brokenFolder != null) {
+            return@withContext LyricsAutoLoader.LrcLookupOutcome.FolderPermissionIssue(brokenFolder)
+        }
+        LyricsAutoLoader.LrcLookupOutcome.NotFound
+    }
+
+    suspend fun resolveMatchingLrcForTrack(track: Track): LyricsAutoLoader.ResolvedLyrics? {
+        return when (val outcome = resolveMatchingLrcOutcomeForTrack(track)) {
+            is LyricsAutoLoader.LrcLookupOutcome.Found -> outcome.resolved
+            else -> null
+        }
     }
 
     suspend fun getSavedLrcFolderUris(): List<Uri> = withContext(Dispatchers.IO) {
         storage.loadLrcFolderTreeUris().mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
     }
 
+    suspend fun inspectGrantedMusicFolders(): List<LyricsAutoLoader.GrantedFolderHealth> = withContext(Dispatchers.IO) {
+        storage.loadPersistedMusicFolders().map { lyricsAutoLoader.inspectFolderHealth(it) }
+    }
+
     suspend fun saveGrantedLrcFolderUri(treeUri: Uri): List<Uri> = withContext(Dispatchers.IO) {
-        lyricsAutoLoader.takePersistableReadPermission(treeUri)
-        storage.addLrcFolderTreeUri(treeUri.toString()).mapNotNull { runCatching { Uri.parse(it) }.getOrNull() }
+        val persisted = lyricsAutoLoader.takePersistableReadPermission(treeUri)
+        val displayName = lyricsAutoLoader.getTreeFolderDisplayName(treeUri)
+        storage.addOrUpdateMusicFolder(
+            TrackStorage.PersistedMusicFolder(
+                uriString = treeUri.toString(),
+                displayName = displayName,
+                grantedAtEpochMs = System.currentTimeMillis(),
+                persistedViaFramework = persisted
+            )
+        ).mapNotNull { runCatching { Uri.parse(it.uriString) }.getOrNull() }
+    }
+
+    suspend fun scanGrantedMusicFolder(treeUri: Uri): LyricsAutoLoader.FolderScanResult = withContext(Dispatchers.IO) {
+        val persistedFolders = storage.loadPersistedMusicFolders()
+        val entry = persistedFolders.find { it.uriString == treeUri.toString() }
+            ?: TrackStorage.PersistedMusicFolder(
+                uriString = treeUri.toString(),
+                displayName = lyricsAutoLoader.getTreeFolderDisplayName(treeUri),
+                persistedViaFramework = lyricsAutoLoader.hasPersistedReadPermission(treeUri)
+            )
+        lyricsAutoLoader.scanFolderTree(entry)
     }
 
     fun getFileNameFromUri(uri: Uri): String {
-        var name: String? = null
-        try {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex >= 0) {
-                        name = cursor.getString(nameIndex)
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-        return name ?: uri.lastPathSegment?.substringAfterLast("/") ?: "file_${System.currentTimeMillis()}"
+        val resolved = lyricsAutoLoader.getFileNameFromUri(uri)
+        return resolved.ifBlank { "file_${System.currentTimeMillis()}" }
     }
 
     fun findMatchingArtworkForFilePath(filePath: String): String? {

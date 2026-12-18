@@ -105,8 +105,10 @@ fun VaultScreen(
     loudnessNormalizationActive: Boolean,
     mainLibraryTracks: List<Track>,
     vaultStatusMessage: String?,
+    folderPermissionWarning: String? = null,
     onClearStatusMessage: () -> Unit,
     onAddFromStorage: () -> Unit,
+    onPickMusicFolder: () -> Unit = {},
     onMoveFromMainLibrary: (Track) -> Unit,
     onRemoveFromVault: (String) -> Unit,
     onToggleFavorite: (String) -> Unit = {},
@@ -429,6 +431,27 @@ fun VaultScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
+        if (folderPermissionWarning != null) {
+            Surface(
+                onClick = onPickMusicFolder,
+                shape = RoundedCornerShape(10.dp),
+                color = SportOrangeDim,
+                border = BorderStroke(1.dp, SportOrange.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("vault_folder_warning_banner")
+            ) {
+                Text(
+                    text = folderPermissionWarning,
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 11.sp,
+                    color = SportOrange,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         // Secret Track List
         if (vaultTracks.isEmpty()) {
             Box(
@@ -646,6 +669,28 @@ fun VaultScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Pilih File Audio dari HP", fontFamily = RajdhaniFontFamily, fontWeight = FontWeight.Bold)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showAddMenuDialog = false
+                            onPickMusicFolder()
+                        },
+                        border = BorderStroke(1.dp, SportOrange),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("vault_pick_music_folder_btn")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = SportOrange, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Pilih Folder Musik (.MP3 & .LRC)",
+                            fontFamily = RajdhaniFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = SportOrange
+                        )
                     }
 
                     if (mainLibraryTracks.isNotEmpty()) {

@@ -118,6 +118,8 @@ data class PlayerUiState(
     val vaultQueuePosition: Int = 1,
     val vaultTotalQueueCount: Int = 0,
     val vaultStatusMessage: String? = null,
+    val grantedMusicFolders: List<LyricsAutoLoader.GrantedFolderHealth> = emptyList(),
+    val folderPermissionWarning: String? = null,
     val isInitialDataLoaded: Boolean = false
 )
 
@@ -371,6 +373,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
             isInitialLoadComplete = true
             syncUiForCurrentTab()
+            refreshFolderHealthAsync()
+            restoredTrack?.let { refreshTrackLyricsAsync(it, isVault = false) }
             startBackgroundFingerprintIndexing(savedTracks)
             startBackgroundLoudnessAnalysis(savedTracks)
         }
@@ -675,6 +679,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onAppForegrounded() {
         val state = _uiState.value
+        refreshFolderHealthAsync()
         if (state.isVaultUnlocked) {
             refreshVaultMediaAvailability()
         }
@@ -868,6 +873,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val orderMapCopy = playbackQueue.orderIndexMap.toMap()
         val updatedOrderMaps = _uiState.value.tabShuffleOrderMaps + (targetTabKey to orderMapCopy)
 
+        val parsedTrackLyrics = LyricsParser.parse(track.rawLyrics)
         _uiState.value = _uiState.value.copy(
             currentTrack = track,
             activePlaybackTabKey = targetTabKey,
@@ -875,8 +881,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isVaultPlaying = false,
             currentPositionMs = 0L,
             durationMs = track.durationMs,
-            currentLyrics = LyricsParser.parse(track.rawLyrics),
-            activeLyricIndex = 0,
+            currentLyrics = parsedTrackLyrics,
+            activeLyricIndex = LyricsParser.findActiveIndex(parsedTrackLyrics, 0L),
             currentQueuePosition = currentQueuePos,
             totalQueueCount = tabTracks.size,
             tabShuffleOrderMaps = updatedOrderMaps,
@@ -984,6 +990,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     isPrivateVault = true
                 )
                 persistVaultPlaybackStateAsync()
+                refreshTrackLyricsAsync(vaultTrack, isVault = true)
                 return
             }
         }
@@ -1025,6 +1032,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isPrivateVault = false
             )
             persistPlaybackStateAsync()
+            refreshTrackLyricsAsync(track, isVault = false)
         }
     }
 
@@ -2032,36 +2040,77 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun getLrcDiagnosticsSnapshot(): List<String> {
+        return repository.lyricsAutoLoader.getRecentDiagnosticsSnapshot()
+    }
+
+    fun refreshFolderHealthAsync() {
+        viewModelScope.launch {
+            val healthList = repository.inspectGrantedMusicFolders()
+            val broken = healthList.firstOrNull { it.state != LyricsAutoLoader.FolderAccessState.ACTIVE }
+            _uiState.value = _uiState.value.copy(
+                grantedMusicFolders = healthList,
+                folderPermissionWarning = broken?.errorMessage
+            )
+        }
+    }
+
     private fun strictTrackBaseNameKey(track: Track): String {
+        val uriFileName = track.uri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+            runCatching { repository.getFileNameFromUri(android.net.Uri.parse(uriStr)) }.getOrNull()
+        }?.takeIf { it.contains('.') || it.any(Char::isLetter) }
+
         val fileName = track.sourceFileName?.takeIf { it.isNotBlank() }
-            ?: track.uri?.takeIf { it.isNotBlank() }?.let { uriStr ->
-                runCatching { repository.getFileNameFromUri(android.net.Uri.parse(uriStr)) }.getOrNull()
-            }
+            ?: uriFileName
             ?: track.title
         return LyricsAutoLoader.extractNormalizedBaseName(fileName)
     }
 
     private fun refreshTrackLyricsAsync(track: Track, isVault: Boolean) {
         if (track.isManualLyrics && track.lyricsUri.isNullOrBlank()) return
-        if (track.isManualLyrics && !track.rawLyrics.isNullOrBlank()) {
-            // Re-read manually chosen LRC URI only if its own URI was stored
-            if (track.lyricsUri.isNullOrBlank()) return
-        }
         viewModelScope.launch(Dispatchers.IO) {
-            val resolved = if (track.isManualLyrics && !track.lyricsUri.isNullOrBlank()) {
+            if (track.isManualLyrics && !track.lyricsUri.isNullOrBlank()) {
                 val uri = runCatching { android.net.Uri.parse(track.lyricsUri) }.getOrNull() ?: return@launch
                 val refreshed = repository.lyricsAutoLoader.readLyricsFromUri(uri) ?: return@launch
-                LyricsAutoLoader.ResolvedLyrics(refreshed, track.lyricsUri, "")
-            } else {
-                repository.resolveMatchingLrcForTrack(track) ?: return@launch
+                val parsed = LyricsParser.parse(refreshed)
+                val resolved = LyricsAutoLoader.ResolvedLyrics(refreshed, track.lyricsUri, "")
+                repository.lyricsAutoLoader.recordDiagnostic(
+                    "LRC_MANUAL_RELOAD",
+                    "trackId=${track.id} lines=${parsed.size}"
+                )
+                withContext(Dispatchers.Main.immediate) {
+                    applyResolvedLyricsIfEligible(track.id, resolved, isVault)
+                }
+                return@launch
             }
 
-            withContext(Dispatchers.Main.immediate) {
-                applyResolvedLyricsIfEligible(
-                    trackId = track.id,
-                    resolved = resolved,
-                    isVault = isVault
-                )
+            when (val outcome = repository.resolveMatchingLrcOutcomeForTrack(track)) {
+                is LyricsAutoLoader.LrcLookupOutcome.Found -> {
+                    withContext(Dispatchers.Main.immediate) {
+                        applyResolvedLyricsIfEligible(
+                            trackId = track.id,
+                            resolved = outcome.resolved,
+                            isVault = isVault
+                        )
+                    }
+                }
+                is LyricsAutoLoader.LrcLookupOutcome.FolderPermissionIssue -> {
+                    val healthList = repository.inspectGrantedMusicFolders()
+                    withContext(Dispatchers.Main.immediate) {
+                        _uiState.value = _uiState.value.copy(
+                            grantedMusicFolders = healthList,
+                            folderPermissionWarning = outcome.health.errorMessage
+                        )
+                    }
+                }
+                is LyricsAutoLoader.LrcLookupOutcome.Ambiguous -> {
+                    repository.lyricsAutoLoader.recordDiagnostic(
+                        "LRC_SKIP_AMBIGUOUS",
+                        "trackId=${track.id} candidates=${outcome.candidateDisplayNames}",
+                        isWarning = true
+                    )
+                }
+                LyricsAutoLoader.LrcLookupOutcome.NotFound -> Unit
             }
         }
     }
@@ -2131,46 +2180,172 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun onLrcFolderSelected(treeUri: android.net.Uri?, forVaultOnly: Boolean = false) {
+    fun importMusicFolder(treeUri: android.net.Uri?, forVault: Boolean = false) {
+        onLrcFolderSelected(
+            treeUri = treeUri,
+            forVaultOnly = forVault,
+            importAudioFromFolder = true
+        )
+    }
+
+    fun onLrcFolderSelected(
+        treeUri: android.net.Uri?,
+        forVaultOnly: Boolean = false,
+        importAudioFromFolder: Boolean = false
+    ) {
         awaitingVaultDocumentPicker = false
         if (treeUri == null) return
         viewModelScope.launch {
             val trees = repository.saveGrantedLrcFolderUri(treeUri)
+            val scanResult = repository.scanGrantedMusicFolder(treeUri)
+            val healthList = repository.inspectGrantedMusicFolders()
+            val firstBroken = healthList.firstOrNull { it.state != LyricsAutoLoader.FolderAccessState.ACTIVE }
+
+            if (scanResult.health.state != LyricsAutoLoader.FolderAccessState.ACTIVE) {
+                val isVaultContext = forVaultOnly || (_uiState.value.isVaultUnlocked && _uiState.value.isVaultScreenOpen)
+                val errMsg = scanResult.health.errorMessage
+                    ?: "Folder musik tidak dapat diakses atau izin penyimpanan dicabut."
+                _uiState.value = _uiState.value.copy(
+                    grantedMusicFolders = healthList,
+                    folderPermissionWarning = errMsg,
+                    importStatusMessage = if (!isVaultContext) errMsg else _uiState.value.importStatusMessage,
+                    vaultStatusMessage = if (isVaultContext) errMsg else _uiState.value.vaultStatusMessage
+                )
+                return@launch
+            }
+
             val lrcIndex = withContext(Dispatchers.IO) {
-                repository.lyricsAutoLoader.indexLrcFilesInTrees(trees)
+                val activeTreeUris = healthList
+                    .filter { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE }
+                    .mapNotNull { runCatching { android.net.Uri.parse(it.uriString) }.getOrNull() }
+                    .ifEmpty { trees }
+                repository.lyricsAutoLoader.indexLrcFilesInTrees(activeTreeUris)
+            }
+
+            var importedAudioCount = 0
+            var importedWithLrcCount = 0
+            var ambiguousSkippedCount = 0
+
+            if (importAudioFromFolder && scanResult.audioFiles.isNotEmpty()) {
+                val lrcByBaseInFolder = scanResult.lrcFiles.groupBy { it.normalizedBase }
+                if (forVaultOnly) {
+                    if (_uiState.value.isVaultUnlocked) {
+                        val existingVaultUris = loadedVaultTracks.mapNotNull { it.uri }.toSet()
+                        val newlyAddedVault = mutableListOf<Track>()
+                        for (audio in scanResult.audioFiles) {
+                            if (audio.documentUri.toString() in existingVaultUris) continue
+                            val folderHint = audio.relativeFolderFromRoot.ifBlank { audio.relativeFolder }
+                            val matchingCandidates = lrcByBaseInFolder[audio.normalizedBase]
+                            val lrcOutcome = resolveBestLrcCandidateDetailed(folderHint, matchingCandidates)
+                            if (lrcOutcome is CandidateResolution.Ambiguous) ambiguousSkippedCount++
+                            val resolved = (lrcOutcome as? CandidateResolution.Resolved)?.lyrics
+                            val imported = repository.importAudioFromUri(
+                                uri = audio.documentUri,
+                                companionLyrics = resolved?.rawLyrics,
+                                companionLyricsUri = resolved?.lyricsUri,
+                                isVaultPrivate = true
+                            )
+                            if (imported != null) {
+                                newlyAddedVault.add(imported)
+                                importedAudioCount++
+                                if (!imported.rawLyrics.isNullOrBlank()) importedWithLrcCount++
+                            }
+                        }
+                        if (newlyAddedVault.isNotEmpty()) {
+                            val updatedVault = (loadedVaultTracks + newlyAddedVault).distinctBy { it.id }
+                            commitVaultTracksUpdate(updatedVault, ensureNotInMainLibrary = true)
+                            startBackgroundVaultLoudnessAnalysis(updatedVault)
+                        }
+                    }
+                } else {
+                    val vaultUris = loadedVaultTracks.mapNotNull { it.uri }.toSet()
+                    val existingTracksSnapshot = _allTracks.value
+                    val acceptedBatch = mutableListOf<Pair<Track, CandidateFingerprintDraft>>()
+                    for (audio in scanResult.audioFiles) {
+                        if (audio.documentUri.toString() in vaultUris) continue
+                        val folderHint = audio.relativeFolderFromRoot.ifBlank { audio.relativeFolder }
+                        val matchingCandidates = lrcByBaseInFolder[audio.normalizedBase]
+                        val lrcOutcome = resolveBestLrcCandidateDetailed(folderHint, matchingCandidates)
+                        if (lrcOutcome is CandidateResolution.Ambiguous) ambiguousSkippedCount++
+                        val resolved = (lrcOutcome as? CandidateResolution.Resolved)?.lyrics
+                        when (val dupOutcome = duplicateDetector.checkUriForDuplicate(
+                            candidateUri = audio.documentUri,
+                            knownDurationMs = 0L,
+                            existingTracks = existingTracksSnapshot,
+                            batchTracks = acceptedBatch
+                        )) {
+                            is DuplicateCheckOutcome.Unique -> {
+                                val imported = repository.importAudioFromUri(
+                                    uri = audio.documentUri,
+                                    companionLyrics = resolved?.rawLyrics,
+                                    companionLyricsUri = resolved?.lyricsUri,
+                                    isVaultPrivate = false
+                                )
+                                if (imported != null) {
+                                    acceptedBatch.add(imported to dupOutcome.draft)
+                                    duplicateDetector.registerAcceptedTrack(imported, dupOutcome.draft)
+                                    importedAudioCount++
+                                    if (!imported.rawLyrics.isNullOrBlank()) importedWithLrcCount++
+                                }
+                            }
+                            is DuplicateCheckOutcome.Duplicate -> Unit
+                        }
+                    }
+                    duplicateDetector.flushCache()
+                    if (acceptedBatch.isNotEmpty()) {
+                        val newlyImported = acceptedBatch.map { it.first }
+                        val updated = (_allTracks.value + newlyImported).distinctBy { it.id }
+                        _allTracks.value = updated
+                        repository.saveTracks(updated)
+                        syncQueueWithFilteredTracks()
+                        if (_uiState.value.currentTrack == null && updated.isNotEmpty()) {
+                            val first = updated.first()
+                            val parsed = LyricsParser.parse(first.rawLyrics)
+                            _uiState.value = _uiState.value.copy(
+                                currentTrack = first,
+                                durationMs = first.durationMs,
+                                currentLyrics = parsed,
+                                activeLyricIndex = LyricsParser.findActiveIndex(parsed, 0L)
+                            )
+                        }
+                        startBackgroundLoudnessAnalysis(updated)
+                    }
+                }
             }
 
             var mainMatchedCount = 0
-            val updatedMain = _allTracks.value.map { track ->
-                if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
-                    track
-                } else {
-                    val base = strictTrackBaseNameKey(track)
-                    val candidates = lrcIndex[base]
-                    val resolved = resolveBestLrcCandidate(track, candidates)
-                    if (resolved != null) {
-                        mainMatchedCount++
-                        track.copy(
-                            rawLyrics = resolved.rawLyrics,
-                            lyricsUri = resolved.lyricsUri,
-                            isManualLyrics = false
-                        )
-                    } else track
-                }
-            }
-            if (mainMatchedCount > 0) {
-                _allTracks.value = updatedMain
-                repository.saveTracks(updatedMain)
-                val activeMain = _uiState.value.currentTrack
-                if (activeMain != null) {
-                    updatedMain.find { it.id == activeMain.id }?.let { updatedActive ->
-                        if (updatedActive.rawLyrics != activeMain.rawLyrics) {
-                            val parsed = LyricsParser.parse(updatedActive.rawLyrics)
-                            _uiState.value = _uiState.value.copy(
-                                currentTrack = updatedActive,
-                                currentLyrics = parsed,
-                                activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+            if (!forVaultOnly) {
+                val updatedMain = _allTracks.value.map { track ->
+                    if (track.isManualLyrics || !track.rawLyrics.isNullOrBlank()) {
+                        track
+                    } else {
+                        val base = strictTrackBaseNameKey(track)
+                        val candidates = lrcIndex[base]
+                        val resolved = resolveBestLrcCandidate(track, candidates)
+                        if (resolved != null) {
+                            mainMatchedCount++
+                            track.copy(
+                                rawLyrics = resolved.rawLyrics,
+                                lyricsUri = resolved.lyricsUri,
+                                isManualLyrics = false
                             )
+                        } else track
+                    }
+                }
+                if (mainMatchedCount > 0) {
+                    _allTracks.value = updatedMain
+                    repository.saveTracks(updatedMain)
+                    val activeMain = _uiState.value.currentTrack
+                    if (activeMain != null) {
+                        updatedMain.find { it.id == activeMain.id }?.let { updatedActive ->
+                            if (updatedActive.rawLyrics != activeMain.rawLyrics) {
+                                val parsed = LyricsParser.parse(updatedActive.rawLyrics)
+                                _uiState.value = _uiState.value.copy(
+                                    currentTrack = updatedActive,
+                                    currentLyrics = parsed,
+                                    activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                                )
+                            }
                         }
                     }
                 }
@@ -2213,44 +2388,91 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
-            val totalMatched = mainMatchedCount + vaultMatchedCount
+            val totalMatchedExisting = mainMatchedCount + vaultMatchedCount
             val isVaultContext = forVaultOnly || (_uiState.value.isVaultUnlocked && _uiState.value.isVaultScreenOpen)
-            val feedback = if (totalMatched > 0) {
-                "Berhasil menemukan dan memasangkan $totalMatched file .LRC otomatis berdasarkan nama lagu."
-            } else {
-                "Folder lirik disimpan. Belum ditemukan pasangan file .LRC yang namanya persis sama."
+            val feedback = buildString {
+                if (importedAudioCount > 0) {
+                    append("Folder \"${scanResult.health.displayName}\" terhubung: $importedAudioCount lagu dimuat")
+                    if (importedWithLrcCount > 0) {
+                        append(" ($importedWithLrcCount dengan lirik .LRC otomatis)")
+                    }
+                    append(".")
+                } else if (totalMatchedExisting > 0) {
+                    append("Berhasil menemukan dan memasangkan $totalMatchedExisting file .LRC otomatis berdasarkan nama lagu.")
+                } else {
+                    append("Folder musik \"${scanResult.health.displayName}\" disimpan untuk pemuatan lirik .LRC otomatis.")
+                }
+                if (ambiguousSkippedCount > 0) {
+                    append(" $ambiguousSkippedCount lagu dilewati pemadanan otomatis karena terdapat beberapa kandidat .LRC berbeda dengan nama sama.")
+                }
             }
             _uiState.value = _uiState.value.copy(
+                grantedMusicFolders = healthList,
+                folderPermissionWarning = firstBroken?.errorMessage,
                 importStatusMessage = if (!isVaultContext) feedback else _uiState.value.importStatusMessage,
                 vaultStatusMessage = if (isVaultContext) feedback else _uiState.value.vaultStatusMessage
             )
         }
     }
 
+    private sealed class CandidateResolution {
+        data class Resolved(val lyrics: LyricsAutoLoader.ResolvedLyrics) : CandidateResolution()
+        object Ambiguous : CandidateResolution()
+        object None : CandidateResolution()
+    }
+
     private suspend fun resolveBestLrcCandidate(
         track: Track,
         candidates: List<LyricsAutoLoader.LrcCandidate>?
-    ): LyricsAutoLoader.ResolvedLyrics? = withContext(Dispatchers.IO) {
-        if (candidates.isNullOrEmpty()) return@withContext null
+    ): LyricsAutoLoader.ResolvedLyrics? {
         val subHint = track.uri?.let { uriStr ->
             runCatching { repository.lyricsAutoLoader.extractRelativeFolderHint(android.net.Uri.parse(uriStr)) }.getOrNull()
         }
-        val chosen = if (!subHint.isNullOrBlank()) {
-            candidates.firstOrNull { candidate ->
-                candidate.relativeFolder.equals(subHint, ignoreCase = true) ||
-                    subHint.endsWith("/${candidate.relativeFolder}", ignoreCase = true) ||
-                    candidate.relativeFolder.endsWith("/$subHint", ignoreCase = true)
-            }
-        } else {
-            null
-        } ?: candidates.minByOrNull { it.depth } ?: return@withContext null
+        return when (val res = resolveBestLrcCandidateDetailed(subHint, candidates)) {
+            is CandidateResolution.Resolved -> res.lyrics
+            else -> null
+        }
+    }
 
-        val text = repository.lyricsAutoLoader.readLyricsFromUri(chosen.documentUri) ?: return@withContext null
+    private suspend fun resolveBestLrcCandidateDetailed(
+        folderHint: String?,
+        candidates: List<LyricsAutoLoader.LrcCandidate>?
+    ): CandidateResolution = withContext(Dispatchers.IO) {
+        if (candidates.isNullOrEmpty()) return@withContext CandidateResolution.None
+
+        val unique = candidates
+            .distinctBy { it.documentUri.toString() }
+            .distinctBy { "${it.relativeFolderFromRoot.lowercase()}/${it.displayName.lowercase()}" }
+
+        val chosen = when {
+            unique.size == 1 -> unique.first()
+            !folderHint.isNullOrBlank() -> {
+                val siblingMatches = unique.filter { candidate ->
+                    repository.lyricsAutoLoader.matchesFolderHint(candidate, folderHint)
+                }
+                if (siblingMatches.size == 1) siblingMatches.first() else null
+            }
+            else -> null
+        }
+
+        if (chosen == null) {
+            repository.lyricsAutoLoader.recordDiagnostic(
+                "LRC_CANDIDATES_AMBIGUOUS",
+                "hint=$folderHint candidates=${unique.map { it.relativeFolderFromRoot + "/" + it.displayName }}",
+                isWarning = true
+            )
+            return@withContext CandidateResolution.Ambiguous
+        }
+
+        val text = repository.lyricsAutoLoader.readLyricsFromUri(chosen.documentUri)
+            ?: return@withContext CandidateResolution.None
         repository.lyricsAutoLoader.takePersistableReadPermission(chosen.documentUri)
-        LyricsAutoLoader.ResolvedLyrics(
-            rawLyrics = text,
-            lyricsUri = chosen.documentUri.toString(),
-            matchedFileName = chosen.displayName
+        CandidateResolution.Resolved(
+            LyricsAutoLoader.ResolvedLyrics(
+                rawLyrics = text,
+                lyricsUri = chosen.documentUri.toString(),
+                matchedFileName = chosen.displayName
+            )
         )
     }
 
@@ -2712,6 +2934,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             vaultQueuePosition = queuePos,
             vaultTotalQueueCount = tracks.size
         )
+        refreshFolderHealthAsync()
+        currentVaultTrack?.let { refreshTrackLyricsAsync(it, isVault = true) }
     }
 
     fun lockVault() {

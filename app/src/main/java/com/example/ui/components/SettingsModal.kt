@@ -65,6 +65,8 @@ fun SettingsModal(
     onPromptDeleteAllTracks: () -> Unit = {},
     onScanDevice: () -> Unit,
     onPickLyricsFolder: () -> Unit = {},
+    grantedMusicFolders: List<com.example.data.lyrics.LyricsAutoLoader.GrantedFolderHealth> = emptyList(),
+    folderPermissionWarning: String? = null,
     onEnterRideMode: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -194,6 +196,33 @@ fun SettingsModal(
 
                         Spacer(modifier = Modifier.height(8.dp))
 
+                        if (folderPermissionWarning != null) {
+                            Text(
+                                text = folderPermissionWarning,
+                                fontFamily = OutfitFontFamily,
+                                fontSize = 11.sp,
+                                color = SportOrange,
+                                modifier = Modifier
+                                    .padding(bottom = 8.dp)
+                                    .testTag("settings_folder_warning_text")
+                            )
+                        } else if (grantedMusicFolders.isNotEmpty()) {
+                            val activeNames = grantedMusicFolders
+                                .filter { it.state == com.example.data.lyrics.LyricsAutoLoader.FolderAccessState.ACTIVE }
+                                .joinToString(", ") { it.displayName }
+                            if (activeNames.isNotBlank()) {
+                                Text(
+                                    text = "Folder aktif: $activeNames",
+                                    fontFamily = OutfitFontFamily,
+                                    fontSize = 11.sp,
+                                    color = SportLime,
+                                    modifier = Modifier
+                                        .padding(bottom = 8.dp)
+                                        .testTag("settings_folder_active_text")
+                                )
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = {
                                 onDismiss()
@@ -204,7 +233,7 @@ fun SettingsModal(
                             modifier = Modifier.fillMaxWidth().testTag("settings_pick_lrc_folder_btn")
                         ) {
                             Text(
-                                text = "Izinkan Folder Lirik (.LRC)",
+                                text = "Pilih Folder Musik",
                                 fontFamily = RajdhaniFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = SportOrange,
