@@ -176,11 +176,11 @@ fun VaultAuthDialog(
             ) {
                 Box(
                     contentAlignment = Alignment.BottomEnd,
-                    modifier = Modifier.size(62.dp)
+                    modifier = Modifier.size(52.dp)
                 ) {
                     PlayLishBrandLogo(
                         variant = PlayLishLogoVariant.ROUNDED_ICON,
-                        iconSize = 56.dp,
+                        iconSize = 44.dp,
                         iconModifier = Modifier.testTag("vault_auth_brand_logo"),
                         modifier = Modifier.align(Alignment.Center)
                     )

@@ -4,9 +4,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,7 +46,7 @@ enum class PlayLishLogoVariant {
 @Composable
 fun PlayLishBrandLogo(
     variant: PlayLishLogoVariant = PlayLishLogoVariant.PRIMARY_LOCKUP,
-    iconSize: Dp = 40.dp,
+    iconSize: Dp = 32.dp,
     showTagline: Boolean = true,
     compactBadge: Boolean = false,
     monochromeTint: Color = TextWhite,
@@ -53,25 +55,35 @@ fun PlayLishBrandLogo(
 ) {
     when (variant) {
         PlayLishLogoVariant.ROUNDED_ICON -> {
-            Image(
-                painter = painterResource(id = R.drawable.ic_playlish_app_icon_rounded),
-                contentDescription = "PlayLish Ride Mode Icon",
-                contentScale = ContentScale.Fit,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = modifier
                     .size(iconSize)
-                    .clip(RoundedCornerShape(10.dp))
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color.Black)
                     .then(iconModifier)
-            )
+                    .padding(3.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_playlish_symbol_bitmap),
+                    contentDescription = "PlayLish Ride Mode Icon",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         PlayLishLogoVariant.SYMBOL_ONLY -> {
             Image(
-                painter = painterResource(id = R.drawable.ic_playlish_symbol),
+                painter = painterResource(id = R.drawable.ic_playlish_symbol_bitmap),
                 contentDescription = "PlayLish Ride Mode Symbol",
                 contentScale = ContentScale.Fit,
                 modifier = modifier
                     .size(iconSize)
+                    .aspectRatio(1f)
                     .then(iconModifier)
+                    .padding(2.dp)
             )
         }
 
@@ -83,25 +95,42 @@ fun PlayLishBrandLogo(
                 colorFilter = ColorFilter.tint(monochromeTint),
                 modifier = modifier
                     .size(iconSize)
+                    .aspectRatio(1f)
+                    .padding(2.dp)
                     .then(iconModifier)
             )
         }
 
         PlayLishLogoVariant.PRIMARY_LOCKUP -> {
-            androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier) {
-                val showFullModeLabel = !compactBadge || maxWidth >= 195.dp
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_playlish_app_icon_rounded),
-                        contentDescription = "PlayLish Ride Mode Logo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .size(iconSize)
-                            .clip(RoundedCornerShape(10.dp))
-                            .then(iconModifier)
-                    )
+            BoxWithConstraints(modifier = modifier) {
+                val isNarrow = maxWidth < 195.dp
+                val showFullModeLabel = !compactBadge || !isNarrow
+                val responsiveIconSize = if (isNarrow) {
+                    minOf(iconSize, 30.dp)
+                } else {
+                    iconSize
+                }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(responsiveIconSize)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.Black)
+                            .then(iconModifier)
+                            .padding(3.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_playlish_symbol_bitmap),
+                            contentDescription = "PlayLish Ride Mode Logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(9.dp))
 
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -109,7 +138,7 @@ fun PlayLishBrandLogo(
                                 text = "PLAYLISH",
                                 fontFamily = RajdhaniFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = if (showFullModeLabel) 18.sp else 17.sp,
+                                fontSize = if (showFullModeLabel) 17.sp else 16.sp,
                                 letterSpacing = 0.7.sp,
                                 color = TextWhite,
                                 maxLines = 1
@@ -151,34 +180,50 @@ fun PlayLishBrandLogo(
 fun PlayLishSplashScreen(
     modifier: Modifier = Modifier
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0D0E12))
             .testTag("playlish_splash_screen"),
         contentAlignment = Alignment.Center
     ) {
+        val responsiveSplashSize = when {
+            maxWidth >= 600.dp -> 82.dp
+            maxWidth < 360.dp -> 64.dp
+            else -> 72.dp
+        }
+
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(24.dp)
+            modifier = Modifier.padding(28.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_playlish_app_icon_rounded),
-                contentDescription = "PlayLish Ride Mode Splash Logo",
-                contentScale = ContentScale.Fit,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(104.dp)
-                    .testTag("splash_logo_image")
-            )
-            Spacer(modifier = Modifier.size(18.dp))
+                    .size(responsiveSplashSize)
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black)
+                    .padding(8.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_playlish_symbol_bitmap),
+                    contentDescription = "PlayLish Ride Mode Splash Logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("splash_logo_image")
+                )
+            }
+            Spacer(modifier = Modifier.size(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "PLAYLISH",
                     fontFamily = RajdhaniFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 28.sp,
-                    letterSpacing = 1.4.sp,
+                    fontSize = 25.sp,
+                    letterSpacing = 1.3.sp,
                     color = TextWhite
                 )
                 Spacer(modifier = Modifier.width(8.dp))
@@ -186,7 +231,7 @@ fun PlayLishSplashScreen(
                     text = "RIDE MODE",
                     fontFamily = RajdhaniFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     letterSpacing = 0.8.sp,
                     color = Color.Black,
                     modifier = Modifier
@@ -200,7 +245,7 @@ fun PlayLishSplashScreen(
                 text = stringResource(id = R.string.app_tagline),
                 fontFamily = OutfitFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 color = SportOrange
             )
         }

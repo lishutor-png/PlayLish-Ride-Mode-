@@ -103,6 +103,8 @@ data class PlayerUiState(
     val isVaultPinConfigured: Boolean = false,
     val vaultAuthError: String? = null,
     val vaultTracks: List<Track> = emptyList(),
+    val vaultFavoriteTrackIds: Set<String> = emptySet(),
+    val isVaultFavoritesFilterActive: Boolean = false,
     val vaultUnavailableTrackIds: Set<String> = emptySet(),
     val isVaultPlaying: Boolean = false,
     val activeVaultTrack: Track? = null,
@@ -132,6 +134,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // Dedicated isolated queue & state for Hidden Music Vault
     private val vaultQueue = OrderedShuffleQueue()
     private var loadedVaultTracks: List<Track> = emptyList()
+    private var loadedVaultFavoriteIds: List<String> = emptyList()
     private var loadedVaultCurrentTrackId: String? = null
     private var loadedVaultPositionMs: Long = 0L
     @Volatile
@@ -2372,6 +2375,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             loadedVaultTracks
         }
+        val rawFavorites = withContext(Dispatchers.IO) {
+            vaultStorage.loadVaultFavoriteTrackIds()
+        }
+        val validVaultIds = tracks.map { it.id }.toSet()
+        val cleanedFavorites = rawFavorites.filter { it in validVaultIds }.distinct()
+        if (cleanedFavorites.size != rawFavorites.size) {
+            withContext(Dispatchers.IO) {
+                vaultStorage.saveVaultFavoriteTrackIds(cleanedFavorites)
+            }
+        }
+        loadedVaultFavoriteIds = cleanedFavorites
+
         val state = vaultStorage.loadVaultPlaybackState()
         val unavailable = withContext(Dispatchers.IO) {
             tracks.filter { !vaultStorage.isTrackSourceAccessible(it) }.map { it.id }.toSet()
@@ -2408,6 +2423,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isVaultUnlocked = true,
             isVaultScreenOpen = true,
             vaultTracks = tracks,
+            vaultFavoriteTrackIds = cleanedFavorites.toSet(),
             vaultUnavailableTrackIds = unavailable,
             activeVaultTrack = currentVaultTrack,
             vaultDurationMs = if (isEnginePlayingVaultTrack) {
@@ -2434,6 +2450,8 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             showVaultAuthDialog = false,
             vaultAuthError = null,
             vaultTracks = emptyList(),
+            vaultFavoriteTrackIds = emptySet(),
+            isVaultFavoritesFilterActive = false,
             vaultLyrics = emptyList(),
             vaultActiveLyricIndex = -1,
             isFullPlayerOpen = false,
@@ -2624,18 +2642,25 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        val favSet = loadedVaultFavoriteIds.toSet()
+        val activeQueueTracks = if (_uiState.value.isVaultFavoritesFilterActive) {
+            updatedVault.filter { it.id in favSet }
+        } else {
+            updatedVault
+        }
+
         val currentVaultTrack = findLoadedVaultTrack(loadedVaultCurrentTrackId) ?: updatedVault.firstOrNull()
         loadedVaultCurrentTrackId = currentVaultTrack?.id
-        vaultQueue.reconcileTracks(updatedVault, currentVaultTrack?.id)
+        vaultQueue.reconcileTracks(activeQueueTracks, currentVaultTrack?.id)
 
         val unavailable = withContext(Dispatchers.IO) {
             updatedVault.filter { !vaultStorage.isTrackSourceAccessible(it) }.map { it.id }.toSet()
         }
 
-        val queuePos = if (vaultQueue.isShuffleActive && currentVaultTrack != null) {
+        val queuePos = if (vaultQueue.isShuffleActive && currentVaultTrack != null && activeQueueTracks.any { it.id == currentVaultTrack.id }) {
             vaultQueue.getOrderBadge(currentVaultTrack.id)
         } else {
-            val idx = updatedVault.indexOfFirst { it.id == currentVaultTrack?.id }
+            val idx = activeQueueTracks.indexOfFirst { it.id == currentVaultTrack?.id }
             if (idx != -1) idx + 1 else 1
         }
 
@@ -2659,9 +2684,82 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             vaultActiveLyricIndex = vaultLyricIdx,
             vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
             vaultQueuePosition = queuePos,
-            vaultTotalQueueCount = updatedVault.size
+            vaultTotalQueueCount = activeQueueTracks.size
         )
         persistVaultPlaybackStateAsync()
+    }
+
+    private fun getActiveVaultQueueTracks(): List<Track> {
+        return if (_uiState.value.isVaultFavoritesFilterActive) {
+            val favSet = loadedVaultFavoriteIds.toSet()
+            loadedVaultTracks.filter { it.id in favSet }
+        } else {
+            loadedVaultTracks
+        }
+    }
+
+    fun setVaultFavoritesFilter(favoritesOnly: Boolean) {
+        if (!_uiState.value.isVaultUnlocked) return
+        val queueSource = if (favoritesOnly) {
+            val favSet = loadedVaultFavoriteIds.toSet()
+            loadedVaultTracks.filter { it.id in favSet }
+        } else {
+            loadedVaultTracks
+        }
+        val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
+        val isShuffle = _uiState.value.isVaultShuffleEnabled
+        if (queueSource.isNotEmpty()) {
+            vaultQueue.setupQueue(queueSource, isShuffle, currentId)
+        } else {
+            vaultQueue.setupQueue(emptyList(), isShuffle, null)
+        }
+        val queuePos = if (isShuffle && currentId != null && queueSource.any { it.id == currentId }) {
+            vaultQueue.getOrderBadge(currentId)
+        } else {
+            val idx = queueSource.indexOfFirst { it.id == currentId }
+            if (idx != -1) idx + 1 else 1
+        }
+
+        _uiState.value = _uiState.value.copy(
+            isVaultFavoritesFilterActive = favoritesOnly,
+            vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
+            vaultQueuePosition = queuePos,
+            vaultTotalQueueCount = queueSource.size
+        )
+    }
+
+    fun toggleVaultFavorite(trackId: String) {
+        if (!_uiState.value.isVaultUnlocked) return
+        if (loadedVaultTracks.none { it.id == trackId }) return
+
+        val updatedFavs = if (trackId in loadedVaultFavoriteIds) {
+            loadedVaultFavoriteIds.filter { it != trackId }
+        } else {
+            loadedVaultFavoriteIds + trackId
+        }
+        loadedVaultFavoriteIds = updatedFavs
+
+        val favSet = updatedFavs.toSet()
+        val queueSource = if (_uiState.value.isVaultFavoritesFilterActive) {
+            loadedVaultTracks.filter { it.id in favSet }
+        } else {
+            loadedVaultTracks
+        }
+        val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
+        val isShuffle = _uiState.value.isVaultShuffleEnabled
+        if (_uiState.value.isVaultFavoritesFilterActive) {
+            vaultQueue.reconcileTracks(queueSource, currentId)
+        }
+
+        _uiState.value = _uiState.value.copy(
+            vaultFavoriteTrackIds = favSet,
+            vaultShuffleOrderMap = if (_uiState.value.isVaultFavoritesFilterActive) vaultQueue.orderIndexMap.toMap() else _uiState.value.vaultShuffleOrderMap,
+            vaultTotalQueueCount = queueSource.size
+        )
+
+        viewModelScope.launch {
+            vaultStorage.saveVaultFavoriteTrackIds(updatedFavs)
+        }
     }
 
     fun removeTrackFromVault(trackId: String) {
@@ -2670,6 +2768,13 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val isRemovingPlaying = isEnginePlayingVaultTrack &&
                 (_uiState.value.activeVaultTrack?.id == trackId || loadedVaultCurrentTrackId == trackId)
             val updatedVault = loadedVaultTracks.filter { it.id != trackId }
+
+            // Clean favorite reference so no orphan favorite ID remains when a song leaves Vault
+            if (trackId in loadedVaultFavoriteIds) {
+                loadedVaultFavoriteIds = loadedVaultFavoriteIds.filter { it != trackId }
+                vaultStorage.saveVaultFavoriteTrackIds(loadedVaultFavoriteIds)
+                _uiState.value = _uiState.value.copy(vaultFavoriteTrackIds = loadedVaultFavoriteIds.toSet())
+            }
 
             if (isRemovingPlaying) {
                 audioEngine.clearTrackAndStop()
@@ -2724,14 +2829,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         audioEngine.playTrack(track, startPositionMs = 0L, allowSynthFallback = !track.isDeviceFile)
 
+        val queueSource = getActiveVaultQueueTracks().ifEmpty { loadedVaultTracks }
         val isShuffle = _uiState.value.isVaultShuffleEnabled
-        if (vaultQueue.playbackSequence.isEmpty() && loadedVaultTracks.isNotEmpty()) {
-            vaultQueue.setupQueue(loadedVaultTracks, isShuffle, track.id)
+        if (vaultQueue.playbackSequence.isEmpty() && queueSource.isNotEmpty()) {
+            vaultQueue.setupQueue(queueSource, isShuffle, track.id)
         } else {
             if (vaultQueue.isShuffleActive != isShuffle) {
-                vaultQueue.setupQueue(loadedVaultTracks, isShuffle, track.id)
+                vaultQueue.setupQueue(queueSource, isShuffle, track.id)
             } else {
-                vaultQueue.reconcileTracks(loadedVaultTracks, track.id)
+                vaultQueue.reconcileTracks(queueSource, track.id)
             }
             vaultQueue.moveToTrack(track.id)
         }
@@ -2739,7 +2845,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val queuePos = if (isShuffle) {
             vaultQueue.getOrderBadge(track.id)
         } else {
-            val idx = loadedVaultTracks.indexOfFirst { it.id == track.id }
+            val idx = queueSource.indexOfFirst { it.id == track.id }
             if (idx != -1) idx + 1 else 1
         }
 
@@ -2755,7 +2861,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             vaultActiveLyricIndex = LyricsParser.findActiveIndex(parsedVaultLyrics, 0L),
             vaultShuffleOrderMap = vaultQueue.orderIndexMap.toMap(),
             vaultQueuePosition = queuePos,
-            vaultTotalQueueCount = loadedVaultTracks.size
+            vaultTotalQueueCount = queueSource.size
         )
 
         MusicPlaybackCoordinator.updatePlaybackState(
@@ -2809,7 +2915,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun playVaultNext() {
-        val tracks = loadedVaultTracks
+        val tracks = getActiveVaultQueueTracks().ifEmpty { loadedVaultTracks }
         if (tracks.isEmpty()) return
         val isShuffle = _uiState.value.isVaultShuffleEnabled
         val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
@@ -2848,7 +2954,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             seekVaultTo(0L)
             return
         }
-        val tracks = loadedVaultTracks
+        val tracks = getActiveVaultQueueTracks().ifEmpty { loadedVaultTracks }
         if (tracks.isEmpty()) return
         val isShuffle = _uiState.value.isVaultShuffleEnabled
         val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
@@ -2881,7 +2987,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleVaultShuffle(explicitState: Boolean? = null) {
         val newShuffle = explicitState ?: !_uiState.value.isVaultShuffleEnabled
-        val tracks = loadedVaultTracks
+        val tracks = getActiveVaultQueueTracks()
         val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
         vaultQueue.setupQueue(tracks, newShuffle, currentId)
 
@@ -2902,7 +3008,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun reshuffleVault() {
-        val tracks = loadedVaultTracks
+        val tracks = getActiveVaultQueueTracks()
         if (tracks.isEmpty()) return
         val currentId = loadedVaultCurrentTrackId ?: _uiState.value.activeVaultTrack?.id
         val prevFirstId = vaultQueue.playbackSequence.firstOrNull()

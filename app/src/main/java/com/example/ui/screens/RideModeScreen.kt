@@ -161,13 +161,9 @@ fun RideModeScreen(
                         .weight(1f)
                         .padding(end = 8.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_playlish_ride_logo),
-                        contentDescription = "PlayLish Ride Mode Logo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                    com.example.ui.components.PlayLishBrandLogo(
+                        variant = com.example.ui.components.PlayLishLogoVariant.ROUNDED_ICON,
+                        iconSize = 32.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
@@ -334,12 +330,20 @@ fun RideModeScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_playlish_ride_logo),
-                        contentDescription = "PlayLish Ride Mode Artwork",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_playlish_symbol_bitmap),
+                            contentDescription = "PlayLish Ride Mode Artwork",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
 

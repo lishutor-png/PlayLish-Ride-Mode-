@@ -31,6 +31,7 @@ class VaultStorage(private val context: Context) {
     private val vaultTracksFile: File by lazy { File(privateDir, "vault_tracks.enc") }
     private val vaultAuthFile: File by lazy { File(privateDir, "vault_auth.enc") }
     private val vaultStateFile: File by lazy { File(privateDir, "vault_state.enc") }
+    private val vaultFavoritesFile: File by lazy { File(privateDir, "vault_favorites.enc") }
 
     data class VaultPlaybackState(
         val isShuffleEnabled: Boolean = false,
@@ -191,6 +192,33 @@ class VaultStorage(private val context: Context) {
             }
             val encrypted = cryptoManager.encrypt(obj.toString().toByteArray(StandardCharsets.UTF_8))
             writeAtomically(vaultStateFile, encrypted)
+        } catch (_: Throwable) {}
+    }
+
+    suspend fun loadVaultFavoriteTrackIds(): List<String> = withContext(Dispatchers.IO) {
+        if (!vaultFavoritesFile.exists()) return@withContext emptyList()
+        try {
+            val decrypted = cryptoManager.decrypt(vaultFavoritesFile.readBytes()) ?: return@withContext emptyList()
+            val arr = JSONArray(String(decrypted, StandardCharsets.UTF_8))
+            val result = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "")
+                if (id.isNotBlank() && id !in result) result.add(id)
+            }
+            result
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    suspend fun saveVaultFavoriteTrackIds(trackIds: List<String>) = withContext(Dispatchers.IO) {
+        try {
+            val arr = JSONArray()
+            for (id in trackIds.distinct()) {
+                if (id.isNotBlank()) arr.put(id)
+            }
+            val encrypted = cryptoManager.encrypt(arr.toString().toByteArray(StandardCharsets.UTF_8))
+            writeAtomically(vaultFavoritesFile, encrypted)
         } catch (_: Throwable) {}
     }
 

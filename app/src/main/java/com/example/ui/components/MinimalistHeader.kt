@@ -120,7 +120,7 @@ fun MinimalistHeader(
         ) {
             PlayLishBrandLogo(
                 variant = PlayLishLogoVariant.PRIMARY_LOCKUP,
-                iconSize = 40.dp,
+                iconSize = 32.dp,
                 compactBadge = true,
                 iconModifier = Modifier
                     .clickable(

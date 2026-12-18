@@ -31,6 +31,7 @@ class AudioPlayerEngine(
     private var synthTrack: AudioTrack? = null
     private var synthJob: Job? = null
     private var fadeInJob: Job? = null
+    private var endFadeJob: Job? = null
     private var normRampJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Default)
 
@@ -63,6 +64,12 @@ class AudioPlayerEngine(
     private var sleepFadeMultiplier: Float = 1.0f       // For sleep timer gradual fade-out
     @Volatile
     private var playbackFadeMultiplier: Float = 1.0f    // For smooth anti-pop Fade-In on play/resume
+    @Volatile
+    private var endOfTrackFadeMultiplier: Float = 1.0f  // Smooth auto fade-out before track ends (1.0 -> 0.20)
+    @Volatile
+    private var activeEndFadeWindowMs: Long = END_FADE_MAX_WINDOW_MS
+    @Volatile
+    private var endFadeEntryMultiplier: Float = 1.0f
 
     // Temporarily disable newly added extra DSP/AudioFX/normalization during audio recovery
     @Volatile
@@ -189,6 +196,9 @@ class AudioPlayerEngine(
             return currentPlayingTrack?.durationMs ?: 0L
         }
 
+    val currentEndOfTrackFadeMultiplier: Float
+        get() = endOfTrackFadeMultiplier
+
     val effectiveVolume: Float
         get() {
             val ceiling = userVolume.coerceIn(0.0f, 1.0f)
@@ -198,8 +208,10 @@ class AudioPlayerEngine(
                 ceiling
             }
             val norm = if (isExtraAudioProcessingEnabled && isLoudnessNormalizationActive) smoothedNormMultiplier else 1.0f
+            // Combine sleep timer fade and auto end-of-track fade without double-attenuating
+            val combinedFadeOut = minOf(sleepFadeMultiplier, endOfTrackFadeMultiplier)
             // Never exceed user-set volume or 1.0f; compose fade-in/fade-out cleanly
-            return (base * norm * playbackFadeMultiplier * sleepFadeMultiplier).coerceIn(0.0f, ceiling)
+            return (base * norm * playbackFadeMultiplier * combinedFadeOut).coerceIn(0.0f, ceiling)
         }
 
     val currentDecibels: Float
@@ -215,6 +227,11 @@ class AudioPlayerEngine(
         currentAllowSynthFallback = allowSynthFallback
         currentPlayingTrack = track
         currentPositionMillis = startPositionMs.coerceAtLeast(0L)
+        resetEndOfTrackFadeForPosition(
+            durationMs = track.durationMs,
+            positionMs = currentPositionMillis,
+            entryMultiplier = 1.0f
+        )
 
         // Compute new track's safe LUFS staging and start with smooth ramp & fade-in
         val staging = recalculateGainStaging()
@@ -256,6 +273,69 @@ class AudioPlayerEngine(
             playbackFadeMultiplier = 1.0f
             applyVolume()
         }
+    }
+
+    private fun resetEndOfTrackFadeForPosition(
+        durationMs: Long,
+        positionMs: Long,
+        entryMultiplier: Float
+    ) {
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val remaining = (safeDur - safePos).coerceAtLeast(0L)
+        if (safeDur <= 0L || remaining >= END_FADE_MAX_WINDOW_MS) {
+            activeEndFadeWindowMs = END_FADE_MAX_WINDOW_MS
+            endFadeEntryMultiplier = 1.0f
+            endOfTrackFadeMultiplier = 1.0f
+        } else {
+            activeEndFadeWindowMs = remaining.coerceAtLeast(1L)
+            endFadeEntryMultiplier = entryMultiplier.coerceIn(END_FADE_TARGET_MULTIPLIER, 1.0f)
+            endOfTrackFadeMultiplier = endFadeEntryMultiplier
+        }
+        applyVolume()
+    }
+
+    private fun startEndOfTrackFadeMonitor() {
+        endFadeJob?.cancel()
+        val trackDur = duration
+        if (trackDur > 0L) {
+            resetEndOfTrackFadeForPosition(
+                durationMs = trackDur,
+                positionMs = currentPosition,
+                entryMultiplier = endOfTrackFadeMultiplier
+            )
+        }
+        endFadeJob = scope.launch {
+            while (isActive && isCurrentlyPlaying) {
+                val dur = duration
+                val pos = currentPosition
+                if (dur > 0L) {
+                    val newMul = computeEndOfTrackFadeMultiplier(
+                        durationMs = dur,
+                        positionMs = pos,
+                        activeFadeWindowMs = activeEndFadeWindowMs,
+                        entryMultiplier = endFadeEntryMultiplier
+                    )
+                    if (abs(newMul - endOfTrackFadeMultiplier) >= 0.002f) {
+                        endOfTrackFadeMultiplier = newMul
+                        applyVolume()
+                    }
+                }
+                delay(END_FADE_TICK_MS)
+            }
+        }
+    }
+
+    fun evaluateEndOfTrackFadeForTesting(positionMs: Long, durationMs: Long): Float {
+        val newMul = computeEndOfTrackFadeMultiplier(
+            durationMs = durationMs,
+            positionMs = positionMs,
+            activeFadeWindowMs = activeEndFadeWindowMs,
+            entryMultiplier = endFadeEntryMultiplier
+        )
+        endOfTrackFadeMultiplier = newMul
+        applyVolume()
+        return newMul
     }
 
     private fun rampNormalizationMultiplier(target: Float, durationMs: Long = 140L) {
@@ -346,6 +426,7 @@ class AudioPlayerEngine(
                         try {
                             mp.start()
                             isCurrentlyPlaying = mp.isPlaying || true
+                            startEndOfTrackFadeMonitor()
                         } catch (_: Exception) {
                             isCurrentlyPlaying = false
                             playWhenPrepared = false
@@ -357,6 +438,8 @@ class AudioPlayerEngine(
                 }
                 setOnCompletionListener {
                     if (hasError || !isPrepared) return@setOnCompletionListener
+                    endFadeJob?.cancel()
+                    endFadeJob = null
                     isCurrentlyPlaying = false
                     playWhenPrepared = false
                     currentPositionMillis = 0L
@@ -478,6 +561,7 @@ class AudioPlayerEngine(
         synthTrack?.play()
         isCurrentlyPlaying = true
         playWhenPrepared = true
+        startEndOfTrackFadeMonitor()
         startSynthLoop(track, startPositionMs)
     }
 
@@ -507,6 +591,8 @@ class AudioPlayerEngine(
                 currentPositionMillis = elapsed
 
                 if (elapsed >= totalDuration) {
+                    endFadeJob?.cancel()
+                    endFadeJob = null
                     isCurrentlyPlaying = false
                     playWhenPrepared = false
                     currentPositionMillis = 0L
@@ -590,6 +676,7 @@ class AudioPlayerEngine(
                         applyVolume()
                         isCurrentlyPlaying = true
                         playWhenPrepared = true
+                        startEndOfTrackFadeMonitor()
                         return
                     }
                     applyVolume()
@@ -597,6 +684,7 @@ class AudioPlayerEngine(
                     if (mp.isPlaying) {
                         isCurrentlyPlaying = true
                         playWhenPrepared = true
+                        startEndOfTrackFadeMonitor()
                         return
                     }
                 } catch (_: Exception) {}
@@ -610,6 +698,7 @@ class AudioPlayerEngine(
             } else if (isPreparing && !hasError) {
                 playWhenPrepared = true
                 isCurrentlyPlaying = true
+                startEndOfTrackFadeMonitor()
                 return
             }
         }
@@ -620,6 +709,7 @@ class AudioPlayerEngine(
                     st.play()
                     isCurrentlyPlaying = true
                     playWhenPrepared = true
+                    startEndOfTrackFadeMonitor()
                     startSynthLoop(track, currentPositionMillis)
                     return
                 }
@@ -633,6 +723,8 @@ class AudioPlayerEngine(
 
     fun pause() {
         fadeInJob?.cancel()
+        endFadeJob?.cancel()
+        endFadeJob = null
         playWhenPrepared = false
         isCurrentlyPlaying = false
         mediaPlayer?.let { mp ->
@@ -657,6 +749,8 @@ class AudioPlayerEngine(
 
     fun stop() {
         fadeInJob?.cancel()
+        endFadeJob?.cancel()
+        endFadeJob = null
         normRampJob?.cancel()
         playWhenPrepared = false
         isCurrentlyPlaying = false
@@ -664,6 +758,9 @@ class AudioPlayerEngine(
         isPreparing = false
         hasError = false
         playbackFadeMultiplier = 1.0f
+        endOfTrackFadeMultiplier = 1.0f
+        activeEndFadeWindowMs = END_FADE_MAX_WINDOW_MS
+        endFadeEntryMultiplier = 1.0f
         releaseMediaPlayerInternal(mediaPlayer)
         releaseSynthInternal()
     }
@@ -678,6 +775,14 @@ class AudioPlayerEngine(
     fun seekTo(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
         currentPositionMillis = safePos
+        val trackDur = duration
+        if (trackDur > 0L) {
+            resetEndOfTrackFadeForPosition(
+                durationMs = trackDur,
+                positionMs = safePos,
+                entryMultiplier = 1.0f
+            )
+        }
         mediaPlayer?.let { mp ->
             if (isPrepared && !hasError) {
                 try {
@@ -692,6 +797,9 @@ class AudioPlayerEngine(
             } else {
                 playSynthesizedTrack(currentPlayingTrack!!, safePos)
             }
+        }
+        if (isCurrentlyPlaying) {
+            startEndOfTrackFadeMonitor()
         }
     }
 
@@ -754,5 +862,27 @@ class AudioPlayerEngine(
         try {
             mediaPlayer?.setVolume(vol, vol)
         } catch (_: Exception) {}
+    }
+
+    companion object {
+        const val END_FADE_MAX_WINDOW_MS = 15_000L
+        const val END_FADE_TARGET_MULTIPLIER = 0.20f
+        private const val END_FADE_TICK_MS = 50L
+
+        fun computeEndOfTrackFadeMultiplier(
+            durationMs: Long,
+            positionMs: Long,
+            activeFadeWindowMs: Long = END_FADE_MAX_WINDOW_MS,
+            entryMultiplier: Float = 1.0f
+        ): Float {
+            if (durationMs <= 0L) return 1.0f
+            val remainingMs = (durationMs - positionMs).coerceAtLeast(0L)
+            val windowMs = activeFadeWindowMs.coerceIn(1L, END_FADE_MAX_WINDOW_MS)
+            if (remainingMs >= windowMs) return 1.0f
+            val progress = (1.0f - (remainingMs.toFloat() / windowMs.toFloat())).coerceIn(0.0f, 1.0f)
+            val startMul = entryMultiplier.coerceIn(END_FADE_TARGET_MULTIPLIER, 1.0f)
+            return (startMul - (startMul - END_FADE_TARGET_MULTIPLIER) * progress)
+                .coerceIn(END_FADE_TARGET_MULTIPLIER, 1.0f)
+        }
     }
 }

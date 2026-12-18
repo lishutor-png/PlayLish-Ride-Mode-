@@ -31,12 +31,16 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -82,6 +86,8 @@ import com.example.ui.theme.TextWhite
 @Composable
 fun VaultScreen(
     vaultTracks: List<Track>,
+    favoriteTrackIds: Set<String> = emptySet(),
+    isFavoritesFilterActive: Boolean = false,
     unavailableTrackIds: Set<String>,
     activeTrack: Track?,
     isPlaying: Boolean,
@@ -103,6 +109,8 @@ fun VaultScreen(
     onAddFromStorage: () -> Unit,
     onMoveFromMainLibrary: (Track) -> Unit,
     onRemoveFromVault: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit = {},
+    onSelectFavoritesFilter: (Boolean) -> Unit = {},
     onPlayTrack: (Track) -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayNext: () -> Unit,
@@ -118,6 +126,13 @@ fun VaultScreen(
 ) {
     var showAddMenuDialog by remember { mutableStateOf(false) }
     var showMoveFromLibraryDialog by remember { mutableStateOf(false) }
+    val displayedTracks = remember(vaultTracks, favoriteTrackIds, isFavoritesFilterActive) {
+        if (isFavoritesFilterActive) {
+            vaultTracks.filter { it.id in favoriteTrackIds }
+        } else {
+            vaultTracks
+        }
+    }
 
     BackHandler(onBack = onLockVault)
 
@@ -158,7 +173,7 @@ fun VaultScreen(
 
                 PlayLishBrandLogo(
                     variant = PlayLishLogoVariant.ROUNDED_ICON,
-                    iconSize = 34.dp,
+                    iconSize = 28.dp,
                     iconModifier = Modifier.testTag("vault_brand_logo")
                 )
 
@@ -339,7 +354,80 @@ fun VaultScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Isolated Vault Playlist Tabs: Semua vs Favorit
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !isFavoritesFilterActive,
+                onClick = { onSelectFavoritesFilter(false) },
+                label = {
+                    Text(
+                        text = "Semua (${vaultTracks.size})",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = if (!isFavoritesFilterActive) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 12.sp
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SportOrange,
+                    selectedLabelColor = Color.Black,
+                    containerColor = SportCardSurface,
+                    labelColor = TextMuted
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    borderColor = if (!isFavoritesFilterActive) SportOrange else SportCardBorder,
+                    selectedBorderColor = SportOrange,
+                    enabled = true,
+                    selected = !isFavoritesFilterActive
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("vault_tab_all")
+            )
+
+            FilterChip(
+                selected = isFavoritesFilterActive,
+                onClick = { onSelectFavoritesFilter(true) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Favorite,
+                        contentDescription = null,
+                        tint = if (isFavoritesFilterActive) Color.Black else SportRed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Favorit (${favoriteTrackIds.size})",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = if (isFavoritesFilterActive) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 12.sp
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SportOrange,
+                    selectedLabelColor = Color.Black,
+                    containerColor = SportCardSurface,
+                    labelColor = TextWhite
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    borderColor = if (isFavoritesFilterActive) SportOrange else SportCardBorder,
+                    selectedBorderColor = SportOrange,
+                    enabled = true,
+                    selected = isFavoritesFilterActive
+                ),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("vault_tab_favorites")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Secret Track List
         if (vaultTracks.isEmpty()) {
@@ -355,14 +443,14 @@ fun VaultScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(68.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF0D0E12)),
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Color.Black),
                         contentAlignment = Alignment.Center
                     ) {
                         PlayLishBrandLogo(
                             variant = PlayLishLogoVariant.SYMBOL_ONLY,
-                            iconSize = 44.dp
+                            iconSize = 36.dp
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
@@ -408,6 +496,57 @@ fun VaultScreen(
                     }
                 }
             }
+        } else if (displayedTracks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("vault_favorites_empty_state"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FavoriteBorder,
+                        contentDescription = null,
+                        tint = SportOrange,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Belum Ada Favorit di Vault",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = TextWhite
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Ketuk ikon hati pada lagu di Hidden Music Vault untuk menyimpannya ke daftar Favorit.",
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 12.sp,
+                        color = TextMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = { onSelectFavoritesFilter(false) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("vault_back_to_all_btn")
+                    ) {
+                        Text(
+                            text = "Lihat Semua Lagu Vault",
+                            fontFamily = RajdhaniFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = SportOrange
+                        )
+                    }
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier
@@ -417,9 +556,10 @@ fun VaultScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(vaultTracks, key = { _, track -> track.id }) { index, track ->
+                itemsIndexed(displayedTracks, key = { _, track -> track.id }) { index, track ->
                     val isUnavailable = track.id in unavailableTrackIds
                     val isCurrent = activeTrack?.id == track.id
+                    val isFavorite = track.id in favoriteTrackIds
                     val badgeNum = if (isShuffleEnabled) {
                         shuffleOrderMap[track.id] ?: (index + 1)
                     } else {
@@ -431,8 +571,10 @@ fun VaultScreen(
                         orderNumber = badgeNum,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && isPlaying,
+                        isFavorite = isFavorite,
                         isUnavailable = isUnavailable,
                         onPlayClick = { onPlayTrack(track) },
+                        onFavoriteClick = { onToggleFavorite(track.id) },
                         onRemoveClick = { onRemoveFromVault(track.id) }
                     )
                 }
@@ -457,8 +599,8 @@ fun VaultScreen(
                     sleepTimerSecondsRemaining = sleepTimerRemainingSeconds,
                     isWaitingForTrackEndToSleep = isWaitingForTrackEndToSleep,
                     currentDecibels = currentDecibels,
-                    isFavorite = false,
-                    onFavoriteToggle = null,
+                    isFavorite = activeTrack.id in favoriteTrackIds,
+                    onFavoriteToggle = { onToggleFavorite(activeTrack.id) },
                     onTogglePlayPause = onTogglePlayPause,
                     onPlayNext = onPlayNext,
                     onBarClick = onOpenFullPlayer
@@ -642,8 +784,10 @@ private fun VaultTrackRow(
     orderNumber: Int,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isFavorite: Boolean,
     isUnavailable: Boolean,
     onPlayClick: () -> Unit,
+    onFavoriteClick: () -> Unit,
     onRemoveClick: () -> Unit
 ) {
     Surface(
@@ -665,7 +809,7 @@ private fun VaultTrackRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -725,6 +869,20 @@ private fun VaultTrackRow(
                         .clip(RoundedCornerShape(4.dp))
                         .background(SportOrange)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onFavoriteClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("vault_fav_btn_${track.id}")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Hapus dari Favorit Vault" else "Tambah ke Favorit Vault",
+                    tint = if (isFavorite) SportRed else TextMuted,
+                    modifier = Modifier.size(21.dp)
                 )
             }
 

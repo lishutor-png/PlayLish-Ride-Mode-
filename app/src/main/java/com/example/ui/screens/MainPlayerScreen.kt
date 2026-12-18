@@ -489,6 +489,8 @@ fun MainPlayerScreen(
             ) {
                 VaultScreen(
                     vaultTracks = uiState.vaultTracks,
+                    favoriteTrackIds = uiState.vaultFavoriteTrackIds,
+                    isFavoritesFilterActive = uiState.isVaultFavoritesFilterActive,
                     unavailableTrackIds = uiState.vaultUnavailableTrackIds,
                     activeTrack = uiState.activeVaultTrack,
                     isPlaying = uiState.isVaultPlaying,
@@ -516,6 +518,12 @@ fun MainPlayerScreen(
                     },
                     onRemoveFromVault = { trackId ->
                         viewModel.removeTrackFromVault(trackId)
+                    },
+                    onToggleFavorite = { trackId ->
+                        viewModel.toggleVaultFavorite(trackId)
+                    },
+                    onSelectFavoritesFilter = { onlyFavorites ->
+                        viewModel.setVaultFavoritesFilter(onlyFavorites)
                     },
                     onPlayTrack = { track ->
                         viewModel.playVaultTrack(track)
@@ -604,10 +612,15 @@ fun MainPlayerScreen(
                             viewModel.setShowPasteLyricsDialog(true)
                         }
                     },
-                    isFavorite = if (isViewingVault) false else (activePlayerTrack?.let { viewModel.isTrackFavorite(it.id) } ?: false),
-                    onToggleFavorite = if (isViewingVault) null else {
-                        {
-                            activePlayerTrack?.let { viewModel.toggleFavoriteTrack(it.id) }
+                    isFavorite = if (isViewingVault) {
+                        activePlayerTrack?.id in uiState.vaultFavoriteTrackIds
+                    } else {
+                        activePlayerTrack?.let { viewModel.isTrackFavorite(it.id) } ?: false
+                    },
+                    onToggleFavorite = {
+                        activePlayerTrack?.let {
+                            if (isViewingVault) viewModel.toggleVaultFavorite(it.id)
+                            else viewModel.toggleFavoriteTrack(it.id)
                         }
                     },
                     onClose = { viewModel.closeFullPlayer() }
