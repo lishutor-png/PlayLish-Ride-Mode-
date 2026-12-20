@@ -66,6 +66,7 @@ class AudioPlayerEngine(
     private var playbackFadeMultiplier: Float = 1.0f    // For smooth anti-pop Fade-In on play/resume
     @Volatile
     private var endOfTrackFadeMultiplier: Float = 1.0f  // Smooth auto fade-out before track ends (1.0 -> 0.20)
+    private var isAutoEndFadeSuppressed: Boolean = false // Suppressed when Sleep Timer fade target owns track end
     @Volatile
     private var activeEndFadeWindowMs: Long = END_FADE_MAX_WINDOW_MS
     @Volatile
@@ -280,6 +281,13 @@ class AudioPlayerEngine(
         positionMs: Long,
         entryMultiplier: Float
     ) {
+        if (isAutoEndFadeSuppressed) {
+            activeEndFadeWindowMs = END_FADE_MAX_WINDOW_MS
+            endFadeEntryMultiplier = 1.0f
+            endOfTrackFadeMultiplier = 1.0f
+            applyVolume()
+            return
+        }
         val safeDur = durationMs.coerceAtLeast(0L)
         val safePos = positionMs.coerceAtLeast(0L)
         val remaining = (safeDur - safePos).coerceAtLeast(0L)
@@ -297,6 +305,11 @@ class AudioPlayerEngine(
 
     private fun startEndOfTrackFadeMonitor() {
         endFadeJob?.cancel()
+        if (isAutoEndFadeSuppressed) {
+            endOfTrackFadeMultiplier = 1.0f
+            applyVolume()
+            return
+        }
         val trackDur = duration
         if (trackDur > 0L) {
             resetEndOfTrackFadeForPosition(
@@ -817,6 +830,19 @@ class AudioPlayerEngine(
     fun setFadeMultiplier(multiplier: Float) {
         sleepFadeMultiplier = multiplier.coerceIn(0.0f, 1.0f)
         applyVolume()
+    }
+
+    fun setAutoEndFadeSuppressed(suppressed: Boolean) {
+        if (isAutoEndFadeSuppressed == suppressed) return
+        isAutoEndFadeSuppressed = suppressed
+        if (suppressed) {
+            endFadeJob?.cancel()
+            endFadeJob = null
+            endOfTrackFadeMultiplier = 1.0f
+            applyVolume()
+        } else if (isCurrentlyPlaying) {
+            startEndOfTrackFadeMonitor()
+        }
     }
 
     fun setLoudnessNormalization(enabled: Boolean, targetLufs: Float) {

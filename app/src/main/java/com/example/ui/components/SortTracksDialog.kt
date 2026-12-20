@@ -132,9 +132,11 @@ fun SortTracksDialog(
 
                 val options = listOf(
                     TrackSortOption.DEFAULT to "Bawaan (Urutan Impor)",
-                    TrackSortOption.TITLE_ASC to "Judul Lagu (A ke Z)",
-                    TrackSortOption.TITLE_DESC to "Judul Lagu (Z ke A)",
-                    TrackSortOption.ARTIST_ASC to "Nama Artis (A ke Z)",
+                    TrackSortOption.TITLE_ASC to "Nama Lagu (A–Z)",
+                    TrackSortOption.TITLE_DESC to "Nama Lagu (Z–A)",
+                    TrackSortOption.DATE_NEWEST to "Terbaru Ditambahkan",
+                    TrackSortOption.DATE_OLDEST to "Terlama Ditambahkan",
+                    TrackSortOption.ARTIST_ASC to "Nama Artis (A–Z)",
                     TrackSortOption.DURATION_DESC to "Durasi (Terlama ke Terpendek)",
                     TrackSortOption.DURATION_ASC to "Durasi (Terpendek ke Terlama)",
                     TrackSortOption.SHUFFLE_ORDER to "Urutan Acak (#1, #2, #3...)"

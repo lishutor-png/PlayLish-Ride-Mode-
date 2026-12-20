@@ -32,7 +32,7 @@ data class UserSettings(
     val sleepTimerMinutes: Int = 30,
     val sleepModeFinishSong: Boolean = false,       // false: langsung mati; true: tunggu lagu selesai
     val sleepVolumeFade: Boolean = true,            // true: bertahap (fade-out); false: mendadak
-    val sleepFadeDurationSeconds: Int = 30,         // Fade-out melembutkan suara 30 detik sebelum mati
+    val sleepFadeDurationSeconds: Int = 15,         // Fade-out berbasis posisi lagu (5–25 detik)
     val hearingProtectionEnabled: Boolean = false,  // Nonaktif secara default agar volume normal tidak terpotong
     val maxSafeVolumePercent: Int = 100,            // 100% default (tidak memangkas volume pengguna)
     val targetSafeDb: Float = 0.0f,                 // target output in dB

@@ -51,7 +51,8 @@ class TrackStorage(private val context: Context) {
                         truePeakDbtp = if (obj.has("truePeakDbtp") && !obj.isNull("truePeakDbtp")) {
                             obj.optDouble("truePeakDbtp").toFloat()
                         } else null,
-                        loudnessAnalyzed = obj.optBoolean("loudnessAnalyzed", false)
+                        loudnessAnalyzed = obj.optBoolean("loudnessAnalyzed", false),
+                        addedAtEpochMs = obj.optLong("addedAtEpochMs", 0L)
                     )
                 )
             }
@@ -90,6 +91,7 @@ class TrackStorage(private val context: Context) {
                 obj.put("integratedLufs", track.integratedLufs?.toDouble() ?: JSONObject.NULL)
                 obj.put("truePeakDbtp", track.truePeakDbtp?.toDouble() ?: JSONObject.NULL)
                 obj.put("loudnessAnalyzed", track.loudnessAnalyzed)
+                obj.put("addedAtEpochMs", track.addedAtEpochMs)
                 jsonArray.put(obj)
             }
             tracksFile.writeText(jsonArray.toString())

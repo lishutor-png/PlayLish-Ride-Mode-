@@ -41,6 +41,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.audio.SleepTimerFadeController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,7 +106,11 @@ fun SleepTimerModal(
 
     var finishCurrentSong by remember { mutableStateOf(currentSettings.sleepModeFinishSong) }
     var volumeFade by remember { mutableStateOf(currentSettings.sleepVolumeFade) }
-    var fadeDurationSeconds by remember { mutableIntStateOf(currentSettings.sleepFadeDurationSeconds.coerceIn(10, 120)) }
+    var fadeDurationSeconds by remember(currentSettings.sleepFadeDurationSeconds) {
+        mutableIntStateOf(
+            SleepTimerFadeController.normalizeFadeDurationSeconds(currentSettings.sleepFadeDurationSeconds)
+        )
+    }
     var hearingProtection by remember { mutableStateOf(currentSettings.hearingProtectionEnabled) }
     var maxSafeVolume by remember { mutableIntStateOf(currentSettings.maxSafeVolumePercent.coerceIn(30, 100)) }
 
@@ -843,7 +849,7 @@ fun SleepTimerModal(
                                 )
                                 Text(
                                     text = if (volumeFade)
-                                        "Volume mengecil bertahap selama $fadeDurationSeconds detik sebelum pemutar mati."
+                                        "Setelah timer habis, volume mengecil bertahap $fadeDurationSeconds detik sebelum lagu berakhir."
                                     else
                                         "Volume tetap konstan hingga akhir pemutaran.",
                                     fontFamily = OutfitFontFamily,
@@ -875,21 +881,17 @@ fun SleepTimerModal(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
 
-                            val fadeOptions = listOf(
-                                15 to "15 Detik",
-                                30 to "30 Detik",
-                                45 to "45 Detik",
-                                60 to "60 Detik"
-                            )
+                            val fadeOptions = SleepTimerFadeController.VALID_FADE_DURATION_SECONDS
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                fadeOptions.forEach { (sec, label) ->
+                                fadeOptions.forEach { sec ->
                                     val isSelected = fadeDurationSeconds == sec
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
+                                            .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (isSelected) SportOrange else SportCardSurface)
                                             .border(
@@ -898,14 +900,16 @@ fun SleepTimerModal(
                                                 RoundedCornerShape(8.dp)
                                             )
                                             .clickable { fadeDurationSeconds = sec }
-                                            .padding(vertical = 6.dp),
+                                            .padding(vertical = 10.dp)
+                                            .testTag("fade_option_${sec}s"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (sec == 30) "$label ★" else label,
+                                            text = "${sec} dtk",
                                             fontFamily = RajdhaniFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
+                                            maxLines = 1,
                                             color = if (isSelected) Color.Black else TextWhite
                                         )
                                     }

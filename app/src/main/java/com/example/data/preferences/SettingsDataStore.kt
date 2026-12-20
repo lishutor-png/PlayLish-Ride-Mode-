@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.example.audio.SleepTimerFadeController
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.UserSettings
 import kotlinx.coroutines.flow.Flow
@@ -84,7 +85,9 @@ class SettingsDataStore(private val context: Context) {
             sleepTimerMinutes = preferences[PreferencesKeys.SLEEP_TIMER_MINUTES] ?: 30,
             sleepModeFinishSong = preferences[PreferencesKeys.SLEEP_FINISH_SONG] ?: false,
             sleepVolumeFade = preferences[PreferencesKeys.SLEEP_VOLUME_FADE] ?: true,
-            sleepFadeDurationSeconds = preferences[PreferencesKeys.SLEEP_FADE_DURATION] ?: 30,
+            sleepFadeDurationSeconds = SleepTimerFadeController.normalizeFadeDurationSeconds(
+                preferences[PreferencesKeys.SLEEP_FADE_DURATION] ?: SleepTimerFadeController.DEFAULT_FADE_DURATION_SECONDS
+            ),
             hearingProtectionEnabled = preferences[PreferencesKeys.HEARING_PROTECTION] ?: false,
             maxSafeVolumePercent = preferences[PreferencesKeys.MAX_SAFE_VOLUME] ?: 100,
             targetSafeDb = preferences[PreferencesKeys.TARGET_SAFE_DB] ?: 0.0f,
@@ -108,7 +111,8 @@ class SettingsDataStore(private val context: Context) {
             preferences[PreferencesKeys.SLEEP_TIMER_MINUTES] = settings.sleepTimerMinutes
             preferences[PreferencesKeys.SLEEP_FINISH_SONG] = settings.sleepModeFinishSong
             preferences[PreferencesKeys.SLEEP_VOLUME_FADE] = settings.sleepVolumeFade
-            preferences[PreferencesKeys.SLEEP_FADE_DURATION] = settings.sleepFadeDurationSeconds
+            preferences[PreferencesKeys.SLEEP_FADE_DURATION] =
+                SleepTimerFadeController.normalizeFadeDurationSeconds(settings.sleepFadeDurationSeconds)
             preferences[PreferencesKeys.HEARING_PROTECTION] = settings.hearingProtectionEnabled
             preferences[PreferencesKeys.MAX_SAFE_VOLUME] = settings.maxSafeVolumePercent
             preferences[PreferencesKeys.TARGET_SAFE_DB] = settings.targetSafeDb
@@ -136,7 +140,8 @@ class SettingsDataStore(private val context: Context) {
             preferences[PreferencesKeys.SLEEP_TIMER_MINUTES] = minutes
             preferences[PreferencesKeys.SLEEP_FINISH_SONG] = finishSong
             preferences[PreferencesKeys.SLEEP_VOLUME_FADE] = volumeFade
-            preferences[PreferencesKeys.SLEEP_FADE_DURATION] = fadeDurationSec
+            preferences[PreferencesKeys.SLEEP_FADE_DURATION] =
+                SleepTimerFadeController.normalizeFadeDurationSeconds(fadeDurationSec)
         }
     }
 

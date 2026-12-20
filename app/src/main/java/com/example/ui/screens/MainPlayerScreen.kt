@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -77,6 +78,7 @@ import com.example.ui.components.SleepTimerModal
 import com.example.ui.components.SortTracksDialog
 import com.example.ui.components.SyncedLyricsView
 import com.example.ui.components.TrackCard
+import com.example.ui.components.TrackSelectionBar
 import com.example.ui.components.VaultAuthDialog
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.RajdhaniFontFamily
@@ -462,22 +464,43 @@ fun MainPlayerScreen(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
                                     letterSpacing = 0.8.sp,
-                                    color = TextMuted
+                                    color = TextMuted,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Box {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        onClick = { showCollectionMenu = true },
+                                        onClick = {
+                                            if (uiState.isMainSelectionMode) {
+                                                viewModel.clearMainSelection()
+                                            } else {
+                                                viewModel.enterMainSelectionMode()
+                                            }
+                                        },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("collection_options_menu_btn")
+                                            .testTag("main_enter_selection_btn")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.MoreVert,
-                                            contentDescription = "Menu koleksi musik",
-                                            tint = TextMuted,
+                                            imageVector = Icons.Default.CheckBoxOutlineBlank,
+                                            contentDescription = if (uiState.isMainSelectionMode) "Tutup mode pilih lagu" else "Pilih beberapa lagu",
+                                            tint = if (uiState.isMainSelectionMode) SportOrange else TextMuted,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showCollectionMenu = true },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("collection_options_menu_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MoreVert,
+                                                contentDescription = "Menu koleksi musik",
+                                                tint = TextMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     DropdownMenu(
                                         expanded = showCollectionMenu,
                                         onDismissRequest = { showCollectionMenu = false },
@@ -531,6 +554,20 @@ fun MainPlayerScreen(
                                         )
                                     }
                                 }
+                                }
+                            }
+                            if (uiState.isMainSelectionMode) {
+                                val visibleSelectedCount = filteredTracks.count { it.id in uiState.selectedMainTrackIds }
+                                val allVisibleSelected = filteredTracks.isNotEmpty() && visibleSelectedCount == filteredTracks.size
+                                TrackSelectionBar(
+                                    selectedCount = uiState.selectedMainTrackIds.size,
+                                    totalVisibleCount = filteredTracks.size,
+                                    isAllSelected = allVisibleSelected,
+                                    tagPrefix = "main",
+                                    onSelectAllToggle = { viewModel.selectAllVisibleMainTracks() },
+                                    onClearSelection = { viewModel.clearMainSelection() },
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                                )
                             }
                         }
 
@@ -551,7 +588,10 @@ fun MainPlayerScreen(
                                 isFavorite = viewModel.isTrackFavorite(track.id),
                                 onFavoriteToggle = { viewModel.toggleFavoriteTrack(track.id) },
                                 onAddToPlaylistClick = { viewModel.promptAddToPlaylist(track) },
-                                onDeleteClick = { viewModel.promptDeleteTrack(track) }
+                                onDeleteClick = { viewModel.promptDeleteTrack(track) },
+                                isSelectionMode = uiState.isMainSelectionMode,
+                                isSelected = track.id in uiState.selectedMainTrackIds,
+                                onSelectionToggle = { viewModel.toggleMainTrackSelection(track.id) }
                             )
                         }
                     }
@@ -638,6 +678,14 @@ fun MainPlayerScreen(
                     onSelectFavoritesFilter = { onlyFavorites ->
                         viewModel.setVaultFavoritesFilter(onlyFavorites)
                     },
+                    sortOption = uiState.vaultSortOption,
+                    isSelectionMode = uiState.isVaultSelectionMode,
+                    selectedTrackIds = uiState.selectedVaultTrackIds,
+                    onOpenSort = { viewModel.setShowVaultSortDialog(true) },
+                    onEnterSelectionMode = { viewModel.enterVaultSelectionMode() },
+                    onToggleTrackSelection = { id -> viewModel.toggleVaultTrackSelection(id) },
+                    onSelectAllToggle = { viewModel.selectAllVisibleVaultTracks() },
+                    onClearSelection = { viewModel.clearVaultSelection() },
                     onPlayTrack = { track ->
                         viewModel.playVaultTrack(track)
                     },
@@ -1032,12 +1080,19 @@ fun MainPlayerScreen(
             )
         }
 
-        // Sort Tracks Dialog
+        // Sort Tracks Dialog (reused for both Normal Mode & Hidden Music Vault)
         if (uiState.showSortDialog) {
             SortTracksDialog(
                 currentSortOption = uiState.trackSortOption,
                 onSortOptionSelected = { viewModel.setTrackSortOption(it) },
                 onDismiss = { viewModel.setShowSortDialog(false) }
+            )
+        }
+        if (uiState.showVaultSortDialog) {
+            SortTracksDialog(
+                currentSortOption = uiState.vaultSortOption,
+                onSortOptionSelected = { viewModel.setVaultSortOption(it) },
+                onDismiss = { viewModel.setShowVaultSortDialog(false) }
             )
         }
 

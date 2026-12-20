@@ -11,6 +11,7 @@ import com.example.audio.DuplicateMatchReason
 import com.example.audio.LoudnessAnalyzer
 import com.example.audio.MusicPlaybackCoordinator
 import com.example.audio.OrderedShuffleQueue
+import com.example.audio.SleepTimerFadeController
 import com.example.data.lyrics.LyricsAutoLoader
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.LyricLine
@@ -20,6 +21,7 @@ import com.example.data.model.PlaylistSortOption
 import com.example.data.model.Track
 import com.example.data.model.TrackSortOption
 import com.example.data.model.UserSettings
+import com.example.data.model.sortTracksList
 import com.example.data.preferences.SettingsDataStore
 import com.example.data.repository.MusicRepository
 import com.example.data.storage.TrackStorage
@@ -63,6 +65,8 @@ data class PlayerUiState(
     val isSleepTimerActive: Boolean = false,
     val sleepTimerRemainingSeconds: Long = 0L,
     val isWaitingForTrackEndToSleep: Boolean = false,
+    val isSleepFadePending: Boolean = false,
+    val sleepFadeProgress: Float = 0f,
     val currentDecibels: Float = 0.0f,
     val effectiveVolumePercent: Int = 100,
     val selectedCategory: String = "Semua",
@@ -70,6 +74,8 @@ data class PlayerUiState(
     val sortQueueByShuffleOrder: Boolean = false,
     val trackSortOption: TrackSortOption = TrackSortOption.DEFAULT,
     val playlistSortOption: PlaylistSortOption = PlaylistSortOption.DATE_NEWEST,
+    val selectedMainTrackIds: Set<String> = emptySet(),
+    val isMainSelectionMode: Boolean = false,
     val isScanningDevice: Boolean = false,
     val isFullPlayerOpen: Boolean = false,
     val showSleepTimerDialog: Boolean = false,
@@ -106,6 +112,10 @@ data class PlayerUiState(
     val vaultTracks: List<Track> = emptyList(),
     val vaultFavoriteTrackIds: Set<String> = emptySet(),
     val isVaultFavoritesFilterActive: Boolean = false,
+    val vaultSortOption: TrackSortOption = TrackSortOption.DEFAULT,
+    val showVaultSortDialog: Boolean = false,
+    val selectedVaultTrackIds: Set<String> = emptySet(),
+    val isVaultSelectionMode: Boolean = false,
     val vaultUnavailableTrackIds: Set<String> = emptySet(),
     val isVaultPlaying: Boolean = false,
     val activeVaultTrack: Track? = null,
@@ -180,7 +190,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var backgroundIndexJob: Job? = null
     private var backgroundLoudnessJob: Job? = null
     private var backgroundVaultLoudnessJob: Job? = null
+    private var mainLyricLoadJob: Job? = null
+    private var vaultLyricLoadJob: Job? = null
+    @Volatile
+    private var mainLyricLoadToken: Long = 0L
+    @Volatile
+    private var vaultLyricLoadToken: Long = 0L
     private var waitingForTrackToEndToSleep: Boolean = false
+    @Volatile
+    private var sleepFadeTarget: SleepTimerFadeController.SleepFadeTarget? = null
     @Volatile
     private var isInitialLoadComplete: Boolean = false
     private var lastPersistedPositionTickMs: Long = 0L
@@ -498,6 +516,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
                     if (isEnginePlayingVaultTrack) {
                         loadedVaultPositionMs = pos
+                        val activeVaultId = _uiState.value.activeVaultTrack?.id ?: loadedVaultCurrentTrackId
+                        val shouldStopForFade = evaluateSleepFadeForPosition(activeVaultId, isVault = true, positionMs = pos)
+                        if (shouldStopForFade) {
+                            stopAndSleep()
+                            continue
+                        }
                         val vLyrics = _uiState.value.vaultLyrics
                         val vActiveLyric = LyricsParser.findActiveIndex(vLyrics, pos)
                         _uiState.value = _uiState.value.copy(
@@ -517,6 +541,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             persistVaultPlaybackStateAsync()
                         }
                     } else {
+                        val activeMainId = _uiState.value.currentTrack?.id
+                        val shouldStopForFade = evaluateSleepFadeForPosition(activeMainId, isVault = false, positionMs = pos)
+                        if (shouldStopForFade) {
+                            stopAndSleep()
+                            continue
+                        }
                         val lyrics = _uiState.value.currentLyrics
                         val activeLyric = LyricsParser.findActiveIndex(lyrics, pos)
 
@@ -815,20 +845,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val isShuffleForTab = _uiState.value.tabShuffleStates[tabKey] ?: false
         val tabQueue = getOrCreateQueueForTab(tabKey)
 
-        filtered = when (_uiState.value.trackSortOption) {
-            TrackSortOption.DEFAULT -> {
-                if (isShuffleForTab) {
-                    filtered.sortedBy { tabQueue.getOrderBadge(it.id) }
-                } else filtered
-            }
-            TrackSortOption.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
-            TrackSortOption.TITLE_DESC -> filtered.sortedByDescending { it.title.lowercase() }
-            TrackSortOption.ARTIST_ASC -> filtered.sortedBy { it.artist.lowercase() }
-            TrackSortOption.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
-            TrackSortOption.DURATION_ASC -> filtered.sortedBy { it.durationMs }
-            TrackSortOption.SHUFFLE_ORDER -> {
-                filtered.sortedBy { tabQueue.getOrderBadge(it.id) }
-            }
+        filtered = if (_uiState.value.trackSortOption == TrackSortOption.DEFAULT && isShuffleForTab) {
+            filtered.sortedBy { tabQueue.getOrderBadge(it.id) }
+        } else {
+            sortTracksList(
+                tracks = filtered,
+                sortOption = _uiState.value.trackSortOption,
+                isShuffleEnabled = isShuffleForTab,
+                shuffleOrderMap = tabQueue.orderIndexMap
+            )
         }
 
         return filtered
@@ -846,6 +871,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         isEnginePlayingVaultTrack = false
         waitingForTrackToEndToSleep = false
+        clearSleepFadeTarget(restoreVolume = true)
         audioEngine.playTrack(track)
 
         val playbackQueue = getOrCreateQueueForTab(targetTabKey)
@@ -1042,10 +1068,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         audioEngine.seekTo(positionMs)
+        val currentId = _uiState.value.currentTrack?.id
+        val shouldStopForFade = evaluateSleepFadeForPosition(currentId, isVault = false, positionMs = positionMs)
+        if (shouldStopForFade) {
+            stopAndSleep()
+            return
+        }
         val activeLyric = LyricsParser.findActiveIndex(_uiState.value.currentLyrics, positionMs)
         _uiState.value = _uiState.value.copy(
             currentPositionMs = positionMs,
-            activeLyricIndex = activeLyric
+            activeLyricIndex = activeLyric,
+            effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
+            currentDecibels = audioEngine.currentDecibels
         )
         MusicPlaybackCoordinator.updatePlaybackState(
             context = getApplication(),
@@ -1175,30 +1209,31 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun handleTrackCompletion() {
+        val hadActiveFadeForTrack = sleepFadeTarget != null
         if (isEnginePlayingVaultTrack) {
+            if (waitingForTrackToEndToSleep || hadActiveFadeForTrack) {
+                waitingForTrackToEndToSleep = false
+                stopAndSleep()
+                return
+            }
             if (_uiState.value.repeatMode == PlaybackRepeatMode.ONE) {
                 val vaultTrack = _uiState.value.activeVaultTrack ?: findLoadedVaultTrack(loadedVaultCurrentTrackId)
                 vaultTrack?.let { playVaultTrack(it, bypassUnlockCheck = true) }
-                return
-            }
-            if (waitingForTrackToEndToSleep) {
-                waitingForTrackToEndToSleep = false
-                stopAndSleep()
                 return
             }
             playVaultNext()
             return
         }
 
-        if (_uiState.value.repeatMode == PlaybackRepeatMode.ONE) {
-            _uiState.value.currentTrack?.let { playTrack(it, fromTabKey = _uiState.value.activePlaybackTabKey) }
+        if (waitingForTrackToEndToSleep || hadActiveFadeForTrack) {
+            // Sleep timer expired and waited for track end / fade completion!
+            waitingForTrackToEndToSleep = false
+            stopAndSleep()
             return
         }
 
-        if (waitingForTrackToEndToSleep) {
-            // Sleep timer expired and waited for track to end!
-            waitingForTrackToEndToSleep = false
-            stopAndSleep()
+        if (_uiState.value.repeatMode == PlaybackRepeatMode.ONE) {
+            _uiState.value.currentTrack?.let { playTrack(it, fromTabKey = _uiState.value.activePlaybackTabKey) }
             return
         }
 
@@ -1312,23 +1347,26 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistPlaybackStateAsync()
     }
 
-    // --- Sleep Timer & Ear Protection Feature ---
+    // --- Sleep Timer (Position-Based Fade-Out) & Ear Protection Feature ---
 
     fun startSleepTimer(
         minutes: Int,
         finishCurrentSong: Boolean,
         fadeVolume: Boolean,
-        fadeDurationSec: Int = 30
+        fadeDurationSec: Int = SleepTimerFadeController.DEFAULT_FADE_DURATION_SECONDS
     ) {
         sleepTimerJob?.cancel()
         waitingForTrackToEndToSleep = false
-        audioEngine.setFadeMultiplier(1.0f)
+        clearSleepFadeTarget(restoreVolume = true)
 
-        val totalSeconds = minutes.toLong() * 60L
-        val fadeSeconds = fadeDurationSec.toLong().coerceAtMost(totalSeconds)
+        val normalizedFadeSec = SleepTimerFadeController.normalizeFadeDurationSeconds(fadeDurationSec)
+        val totalSeconds = minutes.toLong().coerceAtLeast(1L) * 60L
 
         _uiState.value = _uiState.value.copy(
             isSleepTimerActive = true,
+            isWaitingForTrackEndToSleep = false,
+            isSleepFadePending = false,
+            sleepFadeProgress = 0f,
             sleepTimerRemainingSeconds = totalSeconds
         )
 
@@ -1337,36 +1375,137 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 minutes = minutes,
                 finishSong = finishCurrentSong,
                 volumeFade = fadeVolume,
-                fadeDurationSec = fadeDurationSec
+                fadeDurationSec = normalizedFadeSec
             )
         }
 
         sleepTimerJob = viewModelScope.launch {
             var remaining = totalSeconds
+            // Stage A: Countdown runs while keeping playback volume completely normal (multiplier = 1.0f)
             while (remaining > 0 && isActive) {
                 delay(1000)
                 remaining--
                 _uiState.value = _uiState.value.copy(sleepTimerRemainingSeconds = remaining)
-
-                // Gradual decibel/volume fade-out during the final seconds (default 30 detik)
-                if (fadeVolume && remaining <= fadeSeconds && fadeSeconds > 0) {
-                    val fadeFactor = (remaining.toFloat() / fadeSeconds.toFloat()).coerceIn(0.05f, 1.0f)
-                    audioEngine.setFadeMultiplier(fadeFactor)
-                }
             }
+            if (!isActive) return@launch
 
-            // Timer reached 0
-            val activeAudioPlaying = _uiState.value.isPlaying || _uiState.value.isVaultPlaying
-            if (finishCurrentSong && activeAudioPlaying) {
-                // Wait for the currently playing song to conclude before sleeping
-                waitingForTrackToEndToSleep = true
-                _uiState.value = _uiState.value.copy(
-                    isWaitingForTrackEndToSleep = true,
-                    sleepTimerRemainingSeconds = 0L
-                )
-            } else {
+            // Stage B: Timer reached 0
+            onSleepTimerCountdownExpired(
+                finishCurrentSong = finishCurrentSong,
+                fadeVolume = fadeVolume,
+                fadeDurationSec = normalizedFadeSec
+            )
+        }
+    }
+
+    internal fun onSleepTimerCountdownExpired(
+        finishCurrentSong: Boolean,
+        fadeVolume: Boolean,
+        fadeDurationSec: Int
+    ) {
+        val isVault = isEnginePlayingVaultTrack
+        val activeTrack = if (isVault) {
+            _uiState.value.activeVaultTrack ?: findLoadedVaultTrack(loadedVaultCurrentTrackId)
+        } else {
+            _uiState.value.currentTrack
+        }
+        val activePos = if (isVault) {
+            audioEngine.currentPosition.coerceAtLeast(_uiState.value.vaultPositionMs)
+        } else {
+            audioEngine.currentPosition.coerceAtLeast(_uiState.value.currentPositionMs)
+        }
+        val activeDur = if (isVault) {
+            audioEngine.duration.takeIf { it > 0L } ?: _uiState.value.vaultDurationMs
+        } else {
+            audioEngine.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
+        }
+        val activePlaying = if (isVault) _uiState.value.isVaultPlaying else _uiState.value.isPlaying
+
+        if (activeTrack == null || (!activePlaying && !fadeVolume && !finishCurrentSong)) {
+            stopAndSleep()
+            return
+        }
+
+        if (fadeVolume) {
+            val target = SleepTimerFadeController.prepareTarget(
+                trackId = activeTrack.id,
+                isVault = isVault,
+                currentPositionMs = activePos,
+                durationMs = activeDur,
+                selectedFadeDurationSec = fadeDurationSec,
+                originalVolume = _uiState.value.userVolumePercent / 100f
+            )
+            if (target == null) {
+                stopAndSleep()
+                return
+            }
+            sleepFadeTarget = target
+            waitingForTrackToEndToSleep = true
+            audioEngine.setAutoEndFadeSuppressed(true)
+            _uiState.value = _uiState.value.copy(
+                isSleepTimerActive = true,
+                isWaitingForTrackEndToSleep = true,
+                isSleepFadePending = true,
+                sleepTimerRemainingSeconds = 0L
+            )
+            val stopNow = evaluateSleepFadeForPosition(activeTrack.id, isVault, activePos)
+            if (stopNow) {
                 stopAndSleep()
             }
+        } else if (finishCurrentSong && activePlaying) {
+            waitingForTrackToEndToSleep = true
+            _uiState.value = _uiState.value.copy(
+                isSleepTimerActive = true,
+                isWaitingForTrackEndToSleep = true,
+                isSleepFadePending = false,
+                sleepFadeProgress = 0f,
+                sleepTimerRemainingSeconds = 0L
+            )
+        } else {
+            stopAndSleep()
+        }
+    }
+
+    internal fun evaluateSleepFadeForPosition(
+        currentTrackId: String?,
+        isVault: Boolean,
+        positionMs: Long
+    ): Boolean {
+        val target = sleepFadeTarget ?: return false
+        val eval = SleepTimerFadeController.evaluate(
+            target = target,
+            currentTrackId = currentTrackId,
+            isVault = isVault,
+            currentPositionMs = positionMs
+        )
+        audioEngine.setFadeMultiplier(eval.multiplier)
+        if (_uiState.value.sleepFadeProgress != eval.progress ||
+            _uiState.value.effectiveVolumePercent != (audioEngine.effectiveVolume * 100).toInt()
+        ) {
+            _uiState.value = _uiState.value.copy(
+                sleepFadeProgress = eval.progress,
+                effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
+                currentDecibels = audioEngine.currentDecibels
+            )
+        }
+        return eval.shouldStop
+    }
+
+    internal fun getSleepFadeTargetForTesting(): SleepTimerFadeController.SleepFadeTarget? = sleepFadeTarget
+
+    private fun clearSleepFadeTarget(restoreVolume: Boolean) {
+        sleepFadeTarget = null
+        audioEngine.setAutoEndFadeSuppressed(false)
+        if (restoreVolume) {
+            audioEngine.setFadeMultiplier(1.0f)
+        }
+        if (_uiState.value.isSleepFadePending || _uiState.value.sleepFadeProgress != 0f) {
+            _uiState.value = _uiState.value.copy(
+                isSleepFadePending = false,
+                sleepFadeProgress = 0f,
+                effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
+                currentDecibels = audioEngine.currentDecibels
+            )
         }
     }
 
@@ -1374,10 +1513,12 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         waitingForTrackToEndToSleep = false
-        audioEngine.setFadeMultiplier(1.0f)
+        clearSleepFadeTarget(restoreVolume = true)
         _uiState.value = _uiState.value.copy(
             isSleepTimerActive = false,
             isWaitingForTrackEndToSleep = false,
+            isSleepFadePending = false,
+            sleepFadeProgress = 0f,
             sleepTimerRemainingSeconds = 0L
         )
     }
@@ -1395,12 +1536,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun stopAndSleep() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         pause()
-        audioEngine.setFadeMultiplier(1.0f)
         waitingForTrackToEndToSleep = false
+        clearSleepFadeTarget(restoreVolume = true)
         _uiState.value = _uiState.value.copy(
             isSleepTimerActive = false,
             isWaitingForTrackEndToSleep = false,
+            isSleepFadePending = false,
+            sleepFadeProgress = 0f,
             sleepTimerRemainingSeconds = 0L
         )
     }
@@ -1874,6 +2019,100 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.value = _uiState.value.copy(showSortDialog = show)
     }
 
+    // --- Normal Mode Multi-Select (Non-Destructive) ---
+
+    fun toggleMainTrackSelection(trackId: String) {
+        val current = _uiState.value.selectedMainTrackIds
+        val updated = if (trackId in current) current - trackId else current + trackId
+        _uiState.value = _uiState.value.copy(
+            selectedMainTrackIds = updated,
+            isMainSelectionMode = updated.isNotEmpty()
+        )
+    }
+
+    fun selectAllVisibleMainTracks() {
+        val visibleIds = getFilteredTracks().map { it.id }.toSet()
+        if (visibleIds.isEmpty()) return
+        val current = _uiState.value.selectedMainTrackIds
+        val allSelected = visibleIds.all { it in current }
+        val updated = if (allSelected) current - visibleIds else current + visibleIds
+        _uiState.value = _uiState.value.copy(
+            selectedMainTrackIds = updated,
+            isMainSelectionMode = true
+        )
+    }
+
+    fun enterMainSelectionMode() {
+        _uiState.value = _uiState.value.copy(isMainSelectionMode = true)
+    }
+
+    fun clearMainSelection() {
+        _uiState.value = _uiState.value.copy(
+            selectedMainTrackIds = emptySet(),
+            isMainSelectionMode = false
+        )
+    }
+
+    // --- Hidden Music Vault Sorting & Multi-Select Parity (Isolated & Non-Destructive) ---
+
+    fun getFilteredVaultTracks(): List<Track> {
+        val state = _uiState.value
+        val base = if (state.isVaultFavoritesFilterActive) {
+            state.vaultTracks.filter { it.id in state.vaultFavoriteTrackIds }
+        } else {
+            state.vaultTracks
+        }
+        return sortTracksList(
+            tracks = base,
+            sortOption = state.vaultSortOption,
+            isShuffleEnabled = state.isVaultShuffleEnabled,
+            shuffleOrderMap = state.vaultShuffleOrderMap
+        )
+    }
+
+    fun setVaultSortOption(option: TrackSortOption) {
+        _uiState.value = _uiState.value.copy(vaultSortOption = option)
+        if (option == TrackSortOption.SHUFFLE_ORDER && !_uiState.value.isVaultShuffleEnabled) {
+            toggleVaultShuffle(explicitState = true)
+        }
+    }
+
+    fun setShowVaultSortDialog(show: Boolean) {
+        _uiState.value = _uiState.value.copy(showVaultSortDialog = show)
+    }
+
+    fun toggleVaultTrackSelection(trackId: String) {
+        val current = _uiState.value.selectedVaultTrackIds
+        val updated = if (trackId in current) current - trackId else current + trackId
+        _uiState.value = _uiState.value.copy(
+            selectedVaultTrackIds = updated,
+            isVaultSelectionMode = updated.isNotEmpty()
+        )
+    }
+
+    fun selectAllVisibleVaultTracks() {
+        val visibleIds = getFilteredVaultTracks().map { it.id }.toSet()
+        if (visibleIds.isEmpty()) return
+        val current = _uiState.value.selectedVaultTrackIds
+        val allSelected = visibleIds.all { it in current }
+        val updated = if (allSelected) current - visibleIds else current + visibleIds
+        _uiState.value = _uiState.value.copy(
+            selectedVaultTrackIds = updated,
+            isVaultSelectionMode = true
+        )
+    }
+
+    fun enterVaultSelectionMode() {
+        _uiState.value = _uiState.value.copy(isVaultSelectionMode = true)
+    }
+
+    fun clearVaultSelection() {
+        _uiState.value = _uiState.value.copy(
+            selectedVaultTrackIds = emptySet(),
+            isVaultSelectionMode = false
+        )
+    }
+
     fun promptDeletePlaylist(playlist: Playlist) {
         _uiState.value = _uiState.value.copy(playlistToDelete = playlist)
     }
@@ -2013,9 +2252,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val msg = buildString {
                     if (newlyImported.isNotEmpty()) {
                         append("Berhasil mengimpor ${newlyImported.size} lagu")
-                        val matchedCount = newlyImported.count { !it.rawLyrics.isNullOrBlank() }
+                        val matchedCount = newlyImported.count { LyricsParser.parse(it.rawLyrics).isNotEmpty() }
                         if (matchedCount > 0) {
                             append(" dengan $matchedCount lirik .LRC otomatis")
+                        } else if (_uiState.value.grantedMusicFolders.none { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE }) {
+                            append(". Pilih Folder Musik agar lirik .LRC satu folder dapat dimuat otomatis")
                         }
                     }
                     if (matchedOrphanCount > 0) {
@@ -2068,30 +2309,60 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun refreshTrackLyricsAsync(track: Track, isVault: Boolean) {
         if (track.isManualLyrics && track.lyricsUri.isNullOrBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        val requestToken = if (isVault) {
+            vaultLyricLoadJob?.cancel()
+            ++vaultLyricLoadToken
+        } else {
+            mainLyricLoadJob?.cancel()
+            ++mainLyricLoadToken
+        }
+
+        val job = viewModelScope.launch(Dispatchers.IO) {
             if (track.isManualLyrics && !track.lyricsUri.isNullOrBlank()) {
                 val uri = runCatching { android.net.Uri.parse(track.lyricsUri) }.getOrNull() ?: return@launch
                 val refreshed = repository.lyricsAutoLoader.readLyricsFromUri(uri) ?: return@launch
                 val parsed = LyricsParser.parse(refreshed)
+                if (parsed.isEmpty()) {
+                    repository.lyricsAutoLoader.recordDiagnostic(
+                        "LRC_MANUAL_EMPTY_PARSED",
+                        "trackId=${track.id} parsedLines=0",
+                        isWarning = true
+                    )
+                    return@launch
+                }
                 val resolved = LyricsAutoLoader.ResolvedLyrics(refreshed, track.lyricsUri, "")
                 repository.lyricsAutoLoader.recordDiagnostic(
                     "LRC_MANUAL_RELOAD",
                     "trackId=${track.id} lines=${parsed.size}"
                 )
                 withContext(Dispatchers.Main.immediate) {
-                    applyResolvedLyricsIfEligible(track.id, resolved, isVault)
+                    val isLatest = if (isVault) requestToken == vaultLyricLoadToken else requestToken == mainLyricLoadToken
+                    if (isLatest) {
+                        applyResolvedLyricsIfEligible(track.id, resolved, isVault)
+                    }
                 }
                 return@launch
             }
 
             when (val outcome = repository.resolveMatchingLrcOutcomeForTrack(track)) {
                 is LyricsAutoLoader.LrcLookupOutcome.Found -> {
-                    withContext(Dispatchers.Main.immediate) {
-                        applyResolvedLyricsIfEligible(
-                            trackId = track.id,
-                            resolved = outcome.resolved,
-                            isVault = isVault
+                    if (outcome.lineCount <= 0) {
+                        repository.lyricsAutoLoader.recordDiagnostic(
+                            "LRC_SKIP_EMPTY_PARSED",
+                            "trackId=${track.id} lineCount=0",
+                            isWarning = true
                         )
+                        return@launch
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        val isLatest = if (isVault) requestToken == vaultLyricLoadToken else requestToken == mainLyricLoadToken
+                        if (isLatest) {
+                            applyResolvedLyricsIfEligible(
+                                trackId = track.id,
+                                resolved = outcome.resolved,
+                                isVault = isVault
+                            )
+                        }
                     }
                 }
                 is LyricsAutoLoader.LrcLookupOutcome.FolderPermissionIssue -> {
@@ -2103,6 +2374,20 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                 }
+                is LyricsAutoLoader.LrcLookupOutcome.ReadFailed -> {
+                    repository.lyricsAutoLoader.recordDiagnostic(
+                        "LRC_SKIP_READ_FAIL",
+                        "trackId=${track.id} lrcFile='${outcome.matchedFileName}'",
+                        isWarning = true
+                    )
+                }
+                is LyricsAutoLoader.LrcLookupOutcome.EmptyParsed -> {
+                    repository.lyricsAutoLoader.recordDiagnostic(
+                        "LRC_SKIP_EMPTY_PARSED",
+                        "trackId=${track.id} lrcFile='${outcome.matchedFileName}' parsedLines=0",
+                        isWarning = true
+                    )
+                }
                 is LyricsAutoLoader.LrcLookupOutcome.Ambiguous -> {
                     repository.lyricsAutoLoader.recordDiagnostic(
                         "LRC_SKIP_AMBIGUOUS",
@@ -2113,6 +2398,11 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 LyricsAutoLoader.LrcLookupOutcome.NotFound -> Unit
             }
         }
+        if (isVault) {
+            vaultLyricLoadJob = job
+        } else {
+            mainLyricLoadJob = job
+        }
     }
 
     private fun applyResolvedLyricsIfEligible(
@@ -2120,6 +2410,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resolved: LyricsAutoLoader.ResolvedLyrics,
         isVault: Boolean
     ) {
+        val parsedLines = LyricsParser.parse(resolved.rawLyrics)
+        if (parsedLines.isEmpty()) {
+            repository.lyricsAutoLoader.recordDiagnostic(
+                "UI_LYRICS_UPDATED",
+                "trackId=$trackId isVault=$isVault updated=false reason=zero_parsed_lines",
+                isWarning = true
+            )
+            return
+        }
         if (isVault) {
             val latest = loadedVaultTracks.find { it.id == trackId } ?: return
             // Do not overwrite manually pasted/picked lyrics with another auto-found file
@@ -2137,7 +2436,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             loadedVaultTracks = updatedVault
             val currentVault = _uiState.value.activeVaultTrack
             val isCurrentVaultTrack = currentVault?.id == trackId || loadedVaultCurrentTrackId == trackId
-            val parsedVaultLyrics = if (isCurrentVaultTrack) LyricsParser.parse(resolved.rawLyrics) else _uiState.value.vaultLyrics
+            val updatedVaultLyrics = if (isCurrentVaultTrack) parsedLines else _uiState.value.vaultLyrics
             val updatedVaultPos = _uiState.value.vaultPositionMs
 
             _uiState.value = _uiState.value.copy(
@@ -2145,12 +2444,16 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 activeVaultTrack = if (currentVault?.id == trackId) {
                     currentVault.copy(rawLyrics = resolved.rawLyrics, lyricsUri = resolved.lyricsUri.ifBlank { currentVault.lyricsUri })
                 } else currentVault,
-                vaultLyrics = parsedVaultLyrics,
+                vaultLyrics = updatedVaultLyrics,
                 vaultActiveLyricIndex = if (isCurrentVaultTrack) {
-                    LyricsParser.findActiveIndex(parsedVaultLyrics, updatedVaultPos)
+                    LyricsParser.findActiveIndex(updatedVaultLyrics, updatedVaultPos)
                 } else {
                     _uiState.value.vaultActiveLyricIndex
                 }
+            )
+            repository.lyricsAutoLoader.recordDiagnostic(
+                "UI_LYRICS_UPDATED",
+                "trackId=$trackId isVault=true updated=$isCurrentVaultTrack parsedLines=${parsedLines.size}"
             )
             viewModelScope.launch { vaultStorage.saveVaultTracks(updatedVault) }
         } else {
@@ -2168,14 +2471,18 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             _allTracks.value = updatedMain
             val current = _uiState.value.currentTrack
-            if (current?.id == trackId) {
-                val parsed = LyricsParser.parse(resolved.rawLyrics)
+            val isCurrentMain = current?.id == trackId
+            if (isCurrentMain) {
                 _uiState.value = _uiState.value.copy(
                     currentTrack = current.copy(rawLyrics = resolved.rawLyrics, lyricsUri = resolved.lyricsUri.ifBlank { current.lyricsUri }),
-                    currentLyrics = parsed,
-                    activeLyricIndex = LyricsParser.findActiveIndex(parsed, _uiState.value.currentPositionMs)
+                    currentLyrics = parsedLines,
+                    activeLyricIndex = LyricsParser.findActiveIndex(parsedLines, _uiState.value.currentPositionMs)
                 )
             }
+            repository.lyricsAutoLoader.recordDiagnostic(
+                "UI_LYRICS_UPDATED",
+                "trackId=$trackId isVault=false updated=$isCurrentMain parsedLines=${parsedLines.size}"
+            )
             viewModelScope.launch { repository.saveTracks(updatedMain) }
         }
     }
@@ -2248,7 +2555,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             if (imported != null) {
                                 newlyAddedVault.add(imported)
                                 importedAudioCount++
-                                if (!imported.rawLyrics.isNullOrBlank()) importedWithLrcCount++
+                                if (LyricsParser.parse(imported.rawLyrics).isNotEmpty()) importedWithLrcCount++
                             }
                         }
                         if (newlyAddedVault.isNotEmpty()) {
@@ -2285,7 +2592,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                     acceptedBatch.add(imported to dupOutcome.draft)
                                     duplicateDetector.registerAcceptedTrack(imported, dupOutcome.draft)
                                     importedAudioCount++
-                                    if (!imported.rawLyrics.isNullOrBlank()) importedWithLrcCount++
+                                    if (LyricsParser.parse(imported.rawLyrics).isNotEmpty()) importedWithLrcCount++
                                 }
                             }
                             is DuplicateCheckOutcome.Duplicate -> Unit
@@ -2466,6 +2773,14 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         val text = repository.lyricsAutoLoader.readLyricsFromUri(chosen.documentUri)
             ?: return@withContext CandidateResolution.None
+        if (LyricsParser.parse(text).isEmpty()) {
+            repository.lyricsAutoLoader.recordDiagnostic(
+                "LRC_EMPTY_PARSED",
+                "lrcFile='${chosen.displayName}' parsedLines=0",
+                isWarning = true
+            )
+            return@withContext CandidateResolution.None
+        }
         repository.lyricsAutoLoader.takePersistableReadPermission(chosen.documentUri)
         CandidateResolution.Resolved(
             LyricsAutoLoader.ResolvedLyrics(
@@ -2502,23 +2817,38 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 repository.lyricsAutoLoader.takePersistableReadPermission(uri)
                 val content = repository.lyricsAutoLoader.readLyricsFromUri(uri) ?: ""
+                val parsedCount = LyricsParser.parse(content).size
                 withContext(Dispatchers.Main.immediate) {
-                    if (content.isNotBlank()) {
+                    if (content.isNotBlank() && parsedCount > 0) {
                         updateTrackLyrics(
                             trackId = trackId,
                             rawLyrics = content,
                             lyricsUri = uri.toString(),
                             isManual = true
                         )
+                        repository.lyricsAutoLoader.recordDiagnostic(
+                            "UI_LYRICS_UPDATED",
+                            "trackId=$trackId isVault=$isVaultTarget updated=true parsedLines=$parsedCount source=manual"
+                        )
                         _uiState.value = _uiState.value.copy(
-                            importStatusMessage = if (isVaultTarget) null else "Berhasil memuat lirik untuk lagu!",
-                            vaultStatusMessage = if (isVaultTarget) "Berhasil memuat lirik untuk lagu di Vault!" else _uiState.value.vaultStatusMessage,
+                            importStatusMessage = if (isVaultTarget) null else "Berhasil memuat lirik ($parsedCount baris)!",
+                            vaultStatusMessage = if (isVaultTarget) "Berhasil memuat lirik ($parsedCount baris) di Vault!" else _uiState.value.vaultStatusMessage,
                             trackToImportLyrics = null
                         )
                     } else {
+                        val reasonMsg = if (content.isBlank()) {
+                            "File lirik kosong atau tidak terbaca."
+                        } else {
+                            "File lirik tidak berisi baris lirik yang valid."
+                        }
+                        repository.lyricsAutoLoader.recordDiagnostic(
+                            "UI_LYRICS_UPDATED",
+                            "trackId=$trackId isVault=$isVaultTarget updated=false parsedLines=$parsedCount",
+                            isWarning = true
+                        )
                         _uiState.value = _uiState.value.copy(
-                            importStatusMessage = if (isVaultTarget) null else "File lirik kosong atau tidak terbaca.",
-                            vaultStatusMessage = if (isVaultTarget) "File lirik kosong atau tidak terbaca." else _uiState.value.vaultStatusMessage
+                            importStatusMessage = if (isVaultTarget) null else reasonMsg,
+                            vaultStatusMessage = if (isVaultTarget) reasonMsg else _uiState.value.vaultStatusMessage
                         )
                     }
                 }
@@ -3054,12 +3384,15 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
-            val autoMatchedNewCount = newlyAdded.count { !it.rawLyrics.isNullOrBlank() }
+            val autoMatchedNewCount = newlyAdded.count { LyricsParser.parse(it.rawLyrics).isNotEmpty() }
+            val hasActiveFolder = _uiState.value.grantedMusicFolders.any { it.state == LyricsAutoLoader.FolderAccessState.ACTIVE }
             val msg = when {
                 newlyAdded.isNotEmpty() && skippedDuplicateCount > 0 ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault ($skippedDuplicateCount sudah ada)."
                 newlyAdded.isNotEmpty() && autoMatchedNewCount > 0 ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault dengan $autoMatchedNewCount lirik .LRC otomatis."
+                newlyAdded.isNotEmpty() && !hasActiveFolder ->
+                    "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault. Pilih Folder Musik agar lirik .LRC satu folder dapat dimuat otomatis."
                 newlyAdded.isNotEmpty() ->
                     "Berhasil menambahkan ${newlyAdded.size} lagu ke Vault. Lagu tidak muncul di daftar utama."
                 matchedOrphanCount > 0 ->
@@ -3333,6 +3666,7 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         isEnginePlayingVaultTrack = true
         waitingForTrackToEndToSleep = false
+        clearSleepFadeTarget(restoreVolume = true)
         loadedVaultCurrentTrackId = track.id
         loadedVaultPositionMs = 0L
 
@@ -3408,10 +3742,17 @@ class MusicPlayerViewModel(application: Application) : AndroidViewModel(applicat
         audioEngine.seekTo(positionMs)
         loadedVaultPositionMs = positionMs
         val vaultTrack = _uiState.value.activeVaultTrack ?: findLoadedVaultTrack(loadedVaultCurrentTrackId)
+        val shouldStopForFade = evaluateSleepFadeForPosition(vaultTrack?.id ?: loadedVaultCurrentTrackId, isVault = true, positionMs = positionMs)
+        if (shouldStopForFade) {
+            stopAndSleep()
+            return
+        }
         val activeLyric = LyricsParser.findActiveIndex(_uiState.value.vaultLyrics, positionMs)
         _uiState.value = _uiState.value.copy(
             vaultPositionMs = positionMs,
-            vaultActiveLyricIndex = activeLyric
+            vaultActiveLyricIndex = activeLyric,
+            effectiveVolumePercent = (audioEngine.effectiveVolume * 100).toInt(),
+            currentDecibels = audioEngine.currentDecibels
         )
         MusicPlaybackCoordinator.updatePlaybackState(
             context = getApplication(),

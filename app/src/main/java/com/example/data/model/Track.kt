@@ -24,7 +24,8 @@ data class Track(
     val replayGainDb: Float = 0.0f,    // Track gain offset in dB relative to -16 LUFS reference
     val integratedLufs: Float? = null, // Measured EBU R128 integrated loudness (LUFS)
     val truePeakDbtp: Float? = null,   // Measured 4x oversampled True Peak (dBTP)
-    val loudnessAnalyzed: Boolean = false
+    val loudnessAnalyzed: Boolean = false,
+    val addedAtEpochMs: Long = 0L
 ) {
     val durationFormatted: String
         get() {

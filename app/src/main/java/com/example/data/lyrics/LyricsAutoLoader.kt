@@ -83,6 +83,15 @@ class LyricsAutoLoader(private val context: Context) {
             val health: GrantedFolderHealth
         ) : LrcLookupOutcome()
 
+        data class ReadFailed(
+            val matchedFileName: String,
+            val reason: String
+        ) : LrcLookupOutcome()
+
+        data class EmptyParsed(
+            val matchedFileName: String
+        ) : LrcLookupOutcome()
+
         object NotFound : LrcLookupOutcome()
     }
 
@@ -328,15 +337,28 @@ class LyricsAutoLoader(private val context: Context) {
                 }
             }
             val cleaned = sanitizeLyricsText(raw)
+            if (cleaned.isNullOrBlank()) {
+                recordDiagnostic(
+                    "LRC_READ_FAIL",
+                    "lrcUri=$uri reason=empty_content",
+                    isWarning = true
+                )
+                return null
+            }
             val parsed = LyricsParser.parse(cleaned)
             recordDiagnostic(
-                "LRC_READ",
-                "lrcUri=$uri success=${!cleaned.isNullOrBlank()} parsedLines=${parsed.size} synced=${LyricsParser.isSynced(parsed)}"
+                "LRC_READ_SUCCESS",
+                "lrcUri=$uri bytes=${cleaned.toByteArray(Charsets.UTF_8).size}"
+            )
+            recordDiagnostic(
+                "LRC_PARSED",
+                "lrcUri=$uri parsedLines=${parsed.size} synced=${LyricsParser.isSynced(parsed)}",
+                isWarning = parsed.isEmpty()
             )
             cleaned
         } catch (se: SecurityException) {
             recordDiagnostic(
-                "LRC_READ_DENIED",
+                "LRC_READ_FAIL",
                 "lrcUri=$uri error=SecurityException",
                 isWarning = true
             )
@@ -379,6 +401,14 @@ class LyricsAutoLoader(private val context: Context) {
             val matchedFile = matches.first()
             val text = sanitizeLyricsText(matchedFile.readText(Charsets.UTF_8)) ?: return null
             val parsed = LyricsParser.parse(text)
+            if (parsed.isEmpty()) {
+                recordDiagnostic(
+                    "LRC_EMPTY_PARSED",
+                    "audioFile=${audioFile.name} lrcFile=${matchedFile.name} parsedLines=0",
+                    isWarning = true
+                )
+                return null
+            }
             val resolved = ResolvedLyrics(
                 rawLyrics = text,
                 lyricsUri = matchedFile.toURI().toString(),
@@ -423,8 +453,14 @@ class LyricsAutoLoader(private val context: Context) {
         preferredRelativePath: String? = null
     ): LrcLookupOutcome {
         val resolver = context.contentResolver
+        recordDiagnostic("AUDIO_URI_RECEIVED", "audioUri=$audioUri")
         val audioFileName = knownFileName?.takeIf { it.isNotBlank() } ?: getFileNameFromUri(audioUri)
         val targetBase = extractNormalizedBaseName(audioFileName)
+        recordDiagnostic(
+            "AUDIO_FILENAME",
+            "fileName='$audioFileName' base='$targetBase'",
+            isWarning = targetBase.isBlank()
+        )
         if (targetBase.isBlank()) {
             recordDiagnostic("LRC_SEARCH_SKIP", "audioUri=$audioUri reason=blank_basename", isWarning = true)
             return LrcLookupOutcome.NotFound
@@ -441,6 +477,11 @@ class LyricsAutoLoader(private val context: Context) {
         }
         val combinedTrees = buildCombinedTreeUriList(resolver, activeFolderUris, folderHealthList)
 
+        recordDiagnostic(
+            "FOLDER_PERM_CHECK",
+            "folderPermAvailable=${combinedTrees.isNotEmpty()} activeCount=${combinedTrees.size} revokedCount=${folderHealthList.count { it.state != FolderAccessState.ACTIVE }}",
+            isWarning = combinedTrees.isEmpty() && folderHealthList.any { it.state != FolderAccessState.ACTIVE }
+        )
         recordDiagnostic(
             "LRC_SEARCH_START",
             "audioUri=$audioUri base='$targetBase' activeFolders=$combinedTrees"
@@ -582,9 +623,27 @@ class LyricsAutoLoader(private val context: Context) {
             )
         }
 
-        val text = readLyricsFromUri(selectedCandidate.documentUri) ?: return LrcLookupOutcome.NotFound
+        recordDiagnostic(
+            "LRC_FOUND",
+            "base='$targetBase' lrcFile='${selectedCandidate.displayName}' lrcUri=${selectedCandidate.documentUri}"
+        )
+        val text = readLyricsFromUri(selectedCandidate.documentUri)
+        if (text == null) {
+            return LrcLookupOutcome.ReadFailed(
+                matchedFileName = selectedCandidate.displayName,
+                reason = "File lirik \"${selectedCandidate.displayName}\" ditemukan tetapi gagal dibaca."
+            )
+        }
         takePersistableReadPermission(selectedCandidate.documentUri)
         val parsed = LyricsParser.parse(text)
+        if (parsed.isEmpty()) {
+            recordDiagnostic(
+                "LRC_EMPTY_PARSED",
+                "base='$targetBase' lrcFile='${selectedCandidate.displayName}' parsedLines=0",
+                isWarning = true
+            )
+            return LrcLookupOutcome.EmptyParsed(selectedCandidate.displayName)
+        }
         val resolved = ResolvedLyrics(
             rawLyrics = text,
             lyricsUri = selectedCandidate.documentUri.toString(),
@@ -914,7 +973,7 @@ class LyricsAutoLoader(private val context: Context) {
 
     companion object {
         private const val TAG = "PlayLishLrcLoader"
-        private const val MAX_DIAGNOSTIC_EVENTS = 40
+        private const val MAX_DIAGNOSTIC_EVENTS = 80
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val AUDIO_EXTENSIONS = setOf(
             "mp3", "flac", "wav", "alac", "aac", "ogg", "opus", "m4a", "aiff", "dsf", "wma"

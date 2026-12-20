@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -73,21 +75,38 @@ fun TrackCard(
     onFavoriteToggle: (() -> Unit)? = null,
     onAddToPlaylistClick: (() -> Unit)? = null,
     onDeleteClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onSelectionToggle: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showOverflowMenu by remember { mutableStateOf(false) }
 
-    val cardBg = if (isCurrentlyPlaying) SportCardSurfaceVariant else SportCardSurface
-    val borderColor = if (isCurrentlyPlaying) SportOrange else SportCardBorder
+    val cardBg = when {
+        isSelectionMode && isSelected -> SportOrangeDim
+        isCurrentlyPlaying -> SportCardSurfaceVariant
+        else -> SportCardSurface
+    }
+    val borderColor = when {
+        isSelectionMode && isSelected -> SportOrange
+        isCurrentlyPlaying -> SportOrange
+        else -> SportCardBorder
+    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = cardBg,
-        border = BorderStroke(if (isCurrentlyPlaying) 1.5.dp else 0.75.dp, borderColor),
+        border = BorderStroke(if (isCurrentlyPlaying || (isSelectionMode && isSelected)) 1.5.dp else 0.75.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onTrackClick() }
+            .clickable {
+                if (isSelectionMode && onSelectionToggle != null) {
+                    onSelectionToggle()
+                } else {
+                    onTrackClick()
+                }
+            }
             .testTag("track_card_${track.id}")
     ) {
         Row(
@@ -96,20 +115,35 @@ fun TrackCard(
                 .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Track order index (# in shuffle, 01.. in sequential)
-            Box(
-                modifier = Modifier
-                    .width(26.dp)
-                    .testTag("track_order_${track.id}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isShuffleActive) "#$orderNumber" else "%02d".format(orderNumber),
-                    fontFamily = RajdhaniFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = if (isCurrentlyPlaying || isShuffleActive) SportOrange else TextMuted
+            if (isSelectionMode && onSelectionToggle != null) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onSelectionToggle() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = SportOrange,
+                        checkmarkColor = Color.Black,
+                        uncheckedColor = TextMuted
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("main_select_checkbox_${track.id}")
                 )
+            } else {
+                // Track order index (# in shuffle, 01.. in sequential)
+                Box(
+                    modifier = Modifier
+                        .width(26.dp)
+                        .testTag("track_order_${track.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isShuffleActive) "#$orderNumber" else "%02d".format(orderNumber),
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = if (isCurrentlyPlaying || isShuffleActive) SportOrange else TextMuted
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(6.dp))

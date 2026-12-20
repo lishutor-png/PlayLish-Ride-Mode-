@@ -311,7 +311,8 @@ class MusicRepository(private val context: Context) {
                 accentColor = if (isVaultPrivate) 0xFFFF6D00 else 0xFF00E5FF,
                 isDeviceFile = true,
                 replayGainDb = 0.0f,
-                loudnessAnalyzed = false
+                loudnessAnalyzed = false,
+                addedAtEpochMs = System.currentTimeMillis()
             )
         } catch (_: Exception) {
             null

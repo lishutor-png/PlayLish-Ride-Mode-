@@ -140,7 +140,7 @@ class RefinementVerificationTest {
         assertTrue(LyricsParser.isSynced(vm.uiState.value.currentLyrics))
         assertEquals("Baris pertama lagu uji coba", vm.uiState.value.currentLyrics[0].text)
         assertEquals("Baris keempat tetap terbaca utuh tanpa terpotong sama sekali", vm.uiState.value.currentLyrics[3].text)
-        assertEquals("Berhasil memuat lirik untuk lagu!", vm.uiState.value.importStatusMessage)
+        assertEquals("Berhasil memuat lirik (4 baris)!", vm.uiState.value.importStatusMessage)
         vm.clearImportStatusMessage()
 
         vm.seekTo(9_000L)
@@ -179,7 +179,7 @@ class RefinementVerificationTest {
         assertEquals(4, vm.uiState.value.vaultLyrics.size)
         assertEquals("Baris pertama lagu uji coba", vm.uiState.value.vaultLyrics[0].text)
         assertEquals("Melaju kencang di lintasan malam", vm.uiState.value.vaultLyrics[1].text)
-        assertEquals("Berhasil memuat lirik untuk lagu di Vault!", vm.uiState.value.vaultStatusMessage)
+        assertEquals("Berhasil memuat lirik (4 baris) di Vault!", vm.uiState.value.vaultStatusMessage)
         assertEquals(null, vm.uiState.value.importStatusMessage)
 
         vm.seekVaultTo(16_000L)

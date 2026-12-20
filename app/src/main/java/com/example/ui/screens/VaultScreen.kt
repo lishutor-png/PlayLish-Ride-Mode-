@@ -26,8 +26,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -39,6 +41,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Button
@@ -68,9 +72,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.model.AudioProfileMode
 import com.example.data.model.Track
+import com.example.data.model.TrackSortOption
+import com.example.data.model.sortTracksList
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.PlayLishBrandLogo
 import com.example.ui.components.PlayLishLogoVariant
+import com.example.ui.components.TrackSelectionBar
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.RajdhaniFontFamily
 import com.example.ui.theme.SportCardBorder
@@ -113,6 +120,14 @@ fun VaultScreen(
     onRemoveFromVault: (String) -> Unit,
     onToggleFavorite: (String) -> Unit = {},
     onSelectFavoritesFilter: (Boolean) -> Unit = {},
+    sortOption: TrackSortOption = TrackSortOption.DEFAULT,
+    isSelectionMode: Boolean = false,
+    selectedTrackIds: Set<String> = emptySet(),
+    onOpenSort: () -> Unit = {},
+    onEnterSelectionMode: () -> Unit = {},
+    onToggleTrackSelection: (String) -> Unit = {},
+    onSelectAllToggle: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onPlayTrack: (Track) -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayNext: () -> Unit,
@@ -128,13 +143,30 @@ fun VaultScreen(
 ) {
     var showAddMenuDialog by remember { mutableStateOf(false) }
     var showMoveFromLibraryDialog by remember { mutableStateOf(false) }
-    val displayedTracks = remember(vaultTracks, favoriteTrackIds, isFavoritesFilterActive) {
-        if (isFavoritesFilterActive) {
+    val displayedTracks = remember(
+        vaultTracks,
+        favoriteTrackIds,
+        isFavoritesFilterActive,
+        sortOption,
+        isShuffleEnabled,
+        shuffleOrderMap
+    ) {
+        val base = if (isFavoritesFilterActive) {
             vaultTracks.filter { it.id in favoriteTrackIds }
         } else {
             vaultTracks
         }
+        sortTracksList(
+            tracks = base,
+            sortOption = sortOption,
+            isShuffleEnabled = isShuffleEnabled,
+            shuffleOrderMap = shuffleOrderMap
+        )
     }
+    val visibleSelectedCount = remember(displayedTracks, selectedTrackIds) {
+        displayedTracks.count { it.id in selectedTrackIds }
+    }
+    val isAllVisibleSelected = displayedTracks.isNotEmpty() && visibleSelectedCount == displayedTracks.size
 
     BackHandler(onBack = onLockVault)
 
@@ -427,6 +459,50 @@ fun VaultScreen(
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.testTag("vault_tab_favorites")
             )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            IconButton(
+                onClick = onOpenSort,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("vault_sort_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = "Urutkan lagu Vault",
+                    tint = if (sortOption != TrackSortOption.DEFAULT) SportOrange else TextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    if (isSelectionMode) onClearSelection() else onEnterSelectionMode()
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("vault_enter_selection_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = if (isSelectionMode) "Tutup mode pilih Vault" else "Pilih beberapa lagu Vault",
+                    tint = if (isSelectionMode) SportOrange else TextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        if (isSelectionMode) {
+            TrackSelectionBar(
+                selectedCount = selectedTrackIds.size,
+                totalVisibleCount = displayedTracks.size,
+                isAllSelected = isAllVisibleSelected,
+                tagPrefix = "vault",
+                onSelectAllToggle = onSelectAllToggle,
+                onClearSelection = onClearSelection,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -596,6 +672,9 @@ fun VaultScreen(
                         isPlaying = isCurrent && isPlaying,
                         isFavorite = isFavorite,
                         isUnavailable = isUnavailable,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = track.id in selectedTrackIds,
+                        onSelectionToggle = { onToggleTrackSelection(track.id) },
                         onPlayClick = { onPlayTrack(track) },
                         onFavoriteClick = { onToggleFavorite(track.id) },
                         onRemoveClick = { onRemoveFromVault(track.id) }
@@ -831,19 +910,24 @@ private fun VaultTrackRow(
     isPlaying: Boolean,
     isFavorite: Boolean,
     isUnavailable: Boolean,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onSelectionToggle: () -> Unit = {},
     onPlayClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onRemoveClick: () -> Unit
 ) {
     Surface(
-        onClick = onPlayClick,
+        onClick = {
+            if (isSelectionMode) onSelectionToggle() else onPlayClick()
+        },
         shape = RoundedCornerShape(12.dp),
-        color = if (isCurrent) SportOrangeDim else SportCardSurface,
+        color = if (isCurrent || (isSelectionMode && isSelected)) SportOrangeDim else SportCardSurface,
         border = BorderStroke(
-            width = if (isCurrent) 1.5.dp else 1.dp,
+            width = if (isCurrent || (isSelectionMode && isSelected)) 1.5.dp else 1.dp,
             color = when {
                 isUnavailable -> SportRed.copy(alpha = 0.65f)
-                isCurrent -> SportOrange
+                isCurrent || (isSelectionMode && isSelected) -> SportOrange
                 else -> SportCardBorder
             }
         ),
@@ -857,14 +941,29 @@ private fun VaultTrackRow(
                 .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "#$orderNumber",
-                fontFamily = RajdhaniFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = if (isCurrent) SportOrange else TextMuted,
-                modifier = Modifier.width(28.dp)
-            )
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onSelectionToggle() },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = SportOrange,
+                        checkmarkColor = Color.Black,
+                        uncheckedColor = TextMuted
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("vault_select_checkbox_${track.id}")
+                )
+            } else {
+                Text(
+                    text = "#$orderNumber",
+                    fontFamily = RajdhaniFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = if (isCurrent) SportOrange else TextMuted,
+                    modifier = Modifier.width(28.dp)
+                )
+            }
 
             VaultCoverThumbnail(albumArtUri = track.albumArtUri, sizeDp = 44)
 
