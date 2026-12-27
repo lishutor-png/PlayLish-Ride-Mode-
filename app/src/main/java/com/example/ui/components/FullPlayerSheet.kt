@@ -126,6 +126,7 @@ fun FullPlayerSheet(
     onPickLyricsFolder: () -> Unit = {},
     onPasteLyrics: () -> Unit = {},
     folderPermissionWarning: String? = null,
+    lyricsContainerColor: Color = LyricsContrastPalette.DefaultDarkLyricsSurface,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onClose: () -> Unit,
@@ -714,25 +715,40 @@ fun FullPlayerSheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 8. Enlarged Responsive Multi-Line Lyrics Panel & Full Lyrics Trigger
+                // 8. High-Contrast 4-5 Line Lyrics Window & Full Lyrics Trigger
                 val hasSyncedLyrics = remember(currentLyrics) { LyricsParser.isSynced(currentLyrics) }
+                val lyricsPalette = remember(lyricsContainerColor) {
+                    LyricsContrastPalette.forBackground(lyricsContainerColor)
+                }
+                val visibleRange = remember(currentLyrics.size, activeLyricIndex, hasSyncedLyrics) {
+                    computeLyricsVisibleRange(
+                        totalCount = currentLyrics.size,
+                        activeIndex = activeLyricIndex,
+                        isSynced = hasSyncedLyrics,
+                        maxLines = 5
+                    )
+                }
+                val visibleLines = remember(currentLyrics, visibleRange) {
+                    visibleRange.map { idx -> idx to currentLyrics[idx] }
+                }
                 val miniLyricsListState = rememberLazyListState()
-                LaunchedEffect(activeLyricIndex, hasSyncedLyrics, track.id) {
-                    if (hasSyncedLyrics && activeLyricIndex in currentLyrics.indices) {
-                        miniLyricsListState.animateScrollToItem(
-                            index = (activeLyricIndex - 1).coerceAtLeast(0)
-                        )
-                    } else if (!hasSyncedLyrics && currentLyrics.isNotEmpty()) {
+                LaunchedEffect(visibleRange.first, activeLyricIndex, hasSyncedLyrics, track.id) {
+                    if (hasSyncedLyrics && visibleLines.isNotEmpty()) {
+                        val relIdx = visibleLines.indexOfFirst { it.first == activeLyricIndex }
+                        if (relIdx >= 0) {
+                            miniLyricsListState.animateScrollToItem(index = (relIdx - 1).coerceAtLeast(0))
+                        }
+                    } else if (!hasSyncedLyrics && visibleLines.isNotEmpty()) {
                         miniLyricsListState.scrollToItem(0)
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF12141B),
+                    color = lyricsPalette.surfaceColor,
                     border = BorderStroke(
-                        width = 1.dp,
-                        color = if (currentLyrics.isNotEmpty()) SportOrange.copy(alpha = 0.35f) else SportCardBorder
+                        width = if (currentLyrics.isNotEmpty()) 1.5.dp else 1.dp,
+                        color = if (currentLyrics.isNotEmpty()) lyricsPalette.activeBorder.copy(alpha = 0.65f) else lyricsPalette.borderColor
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -757,30 +773,43 @@ fun FullPlayerSheet(
                                 Icon(
                                     imageVector = Icons.Default.FormatQuote,
                                     contentDescription = null,
-                                    tint = SportOrange,
+                                    tint = lyricsPalette.titleText,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Column {
-                                    Text(
-                                        text = when {
-                                            currentLyrics.isEmpty() -> "LIRIK LAGU"
-                                            hasSyncedLyrics -> "LIRIK TERSINKRONISASI"
-                                            else -> "LIRIK LAGU (STATIS)"
-                                        },
-                                        fontFamily = RajdhaniFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = SportOrange,
-                                        letterSpacing = 0.8.sp,
-                                        maxLines = 1
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = when {
+                                                currentLyrics.isEmpty() -> "LIRIK LAGU"
+                                                hasSyncedLyrics -> "LIRIK TERSINKRONISASI"
+                                                else -> "LIRIK LAGU (STATIS)"
+                                            },
+                                            fontFamily = RajdhaniFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = lyricsPalette.titleText,
+                                            letterSpacing = 0.8.sp,
+                                            maxLines = 1
+                                        )
+                                        if (currentLyrics.size > 5) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "${visibleRange.first + 1}–${visibleRange.last + 1}/${currentLyrics.size}",
+                                                fontFamily = RajdhaniFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                color = lyricsPalette.secondaryText,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                     if (currentLyrics.isNotEmpty() && !hasSyncedLyrics) {
                                         Text(
                                             text = "Teks lirik biasa tanpa timestamp",
                                             fontFamily = OutfitFontFamily,
                                             fontSize = 11.sp,
-                                            color = TextMuted,
+                                            color = lyricsPalette.secondaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -791,7 +820,7 @@ fun FullPlayerSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(SportOrangeDim)
+                                    .background(lyricsPalette.chipBg)
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                                     .testTag("view_lyrics_btn")
                             ) {
@@ -800,13 +829,13 @@ fun FullPlayerSheet(
                                     fontFamily = RajdhaniFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
-                                    color = SportOrange
+                                    color = lyricsPalette.chipText
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = "Buka Lirik Layar Penuh",
-                                    tint = SportOrange,
+                                    tint = lyricsPalette.chipText,
                                     modifier = Modifier.size(12.dp)
                                 )
                             }
@@ -814,56 +843,75 @@ fun FullPlayerSheet(
 
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        if (currentLyrics.isNotEmpty()) {
-                            val panelHeight = if (isCompactHeight) 220.dp else 290.dp
+                        if (visibleLines.isNotEmpty()) {
+                            val panelHeight = if (isCompactHeight) 256.dp else 296.dp
                             LazyColumn(
                                 state = miniLyricsListState,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(panelHeight)
                                     .testTag("full_player_lyrics_list")
                             ) {
-                                itemsIndexed(currentLyrics) { index, line ->
-                                    val isActive = hasSyncedLyrics && index == activeLyricIndex
+                                itemsIndexed(
+                                    items = visibleLines,
+                                    key = { _, pair -> pair.first }
+                                ) { _, (originalIndex, line) ->
+                                    val isActive = hasSyncedLyrics && originalIndex == activeLyricIndex
                                     val lineColor = when {
-                                        !hasSyncedLyrics -> Color(0xFFF3F4F6)
-                                        isActive -> SportOrange
-                                        index < activeLyricIndex -> TextMuted.copy(alpha = 0.72f)
-                                        else -> Color(0xFFD1D5DB)
+                                        !hasSyncedLyrics -> lyricsPalette.staticText
+                                        isActive -> lyricsPalette.activeText
+                                        originalIndex < activeLyricIndex -> lyricsPalette.pastText
+                                        else -> lyricsPalette.upcomingText
                                     }
 
                                     Row(
-                                        verticalAlignment = Alignment.Top,
+                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .then(
                                                 if (isActive) {
                                                     Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(SportOrangeDim.copy(alpha = 0.65f))
-                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(lyricsPalette.activeBg)
+                                                        .border(
+                                                            width = 1.dp,
+                                                            color = lyricsPalette.activeBorder,
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        )
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
                                                 } else {
-                                                    Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 }
                                             )
                                     ) {
                                         if (isActive) {
                                             Box(
                                                 modifier = Modifier
-                                                    .padding(top = 8.dp)
-                                                    .size(7.dp)
+                                                    .size(8.dp)
                                                     .clip(CircleShape)
-                                                    .background(SportOrange)
+                                                    .background(lyricsPalette.activeIndicator)
                                             )
-                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Spacer(modifier = Modifier.width(10.dp))
                                         }
                                         Text(
                                             text = line.text,
                                             fontFamily = OutfitFontFamily,
-                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = if (isActive) 18.sp else 16.sp,
-                                            lineHeight = if (isActive) 26.sp else 24.sp,
+                                            fontWeight = when {
+                                                !hasSyncedLyrics -> FontWeight.SemiBold
+                                                isActive -> FontWeight.ExtraBold
+                                                else -> FontWeight.Medium
+                                            },
+                                            fontSize = when {
+                                                isActive -> if (isCompactHeight) 19.sp else 21.sp
+                                                !hasSyncedLyrics -> 17.sp
+                                                else -> 16.sp
+                                            },
+                                            lineHeight = when {
+                                                isActive -> if (isCompactHeight) 27.sp else 29.sp
+                                                !hasSyncedLyrics -> 25.sp
+                                                else -> 23.sp
+                                            },
                                             color = lineColor,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -882,7 +930,7 @@ fun FullPlayerSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp,
-                                    color = Color(0xFFD1D5DB),
+                                    color = lyricsPalette.upcomingText,
                                     modifier = Modifier.testTag("full_player_lyrics_empty_status")
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -892,7 +940,7 @@ fun FullPlayerSheet(
                                     fontFamily = OutfitFontFamily,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
-                                    color = if (folderPermissionWarning != null) SportOrange else TextMuted,
+                                    color = if (folderPermissionWarning != null) lyricsPalette.titleText else lyricsPalette.secondaryText,
                                     modifier = Modifier.testTag("full_player_lyrics_folder_hint")
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
@@ -902,7 +950,7 @@ fun FullPlayerSheet(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = SportOrangeDim,
+                                        color = lyricsPalette.chipBg,
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
@@ -917,7 +965,7 @@ fun FullPlayerSheet(
                                             Icon(
                                                 imageVector = Icons.Default.Add,
                                                 contentDescription = null,
-                                                tint = SportOrange,
+                                                tint = lyricsPalette.chipText,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
@@ -926,7 +974,7 @@ fun FullPlayerSheet(
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = SportOrange,
+                                                color = lyricsPalette.chipText,
                                                 maxLines = 1
                                             )
                                         }
@@ -934,8 +982,8 @@ fun FullPlayerSheet(
 
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = SportCardSurfaceVariant,
-                                        border = BorderStroke(1.dp, SportCardBorder),
+                                        color = Color.Transparent,
+                                        border = BorderStroke(1.dp, lyricsPalette.borderColor),
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
@@ -952,7 +1000,7 @@ fun FullPlayerSheet(
                                                 fontFamily = RajdhaniFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = TextWhite,
+                                                color = lyricsPalette.activeText,
                                                 maxLines = 1
                                             )
                                         }
@@ -961,8 +1009,8 @@ fun FullPlayerSheet(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = SportCardSurfaceVariant,
-                                    border = BorderStroke(1.dp, SportOrange.copy(alpha = 0.45f)),
+                                    color = Color.Transparent,
+                                    border = BorderStroke(1.dp, lyricsPalette.activeBorder.copy(alpha = 0.65f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -979,7 +1027,7 @@ fun FullPlayerSheet(
                                             fontFamily = RajdhaniFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
-                                            color = SportOrange,
+                                            color = lyricsPalette.titleText,
                                             maxLines = 1
                                         )
                                     }

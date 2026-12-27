@@ -312,8 +312,6 @@ class VaultMultiDeleteAndSmartSyncTest {
             grantUriPermissions = true
         }
         provider.attachInfo(app, info)
-        ShadowContentResolver.registerProviderInternal(authority, provider)
-
         val treeUri = DocumentsContract.buildTreeDocumentUri(authority, "root")
         val existingNeedUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, "root/Separuh Aku.mp3")
         val existingHasUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, "root/Sudah Ada.mp3")
@@ -346,6 +344,9 @@ class VaultMultiDeleteAndSmartSyncTest {
         )
         val vm = createViewModel()
         pumpUntil { vm.allTracks.value.size == 2 }
+
+        // Register provider after ViewModel startup so lyrics are strictly missing until folder sync runs
+        ShadowContentResolver.registerProviderInternal(authority, provider)
 
         // Select folder with BOTH audio import & LRC sync enabled
         vm.onLrcFolderSelected(treeUri = treeUri, forVaultOnly = false, importAudioFromFolder = true)

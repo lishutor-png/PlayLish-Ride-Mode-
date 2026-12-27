@@ -137,25 +137,27 @@ fun PasteLyricsDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                val editorPalette = remember { LyricsContrastPalette.forBackground(SportCardSurface) }
                 OutlinedTextField(
                     value = lyricsInput,
                     onValueChange = { lyricsInput = it },
                     placeholder = {
                         Text(
                             text = "[00:12.50] Baris pertama lirik...\n[00:20.10] Baris kedua lirik...\nAtau tempel teks lirik lagu di sini",
-                            color = TextMuted.copy(alpha = 0.5f),
-                            fontSize = 12.sp
+                            color = editorPalette.secondaryText.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp
                         )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
+                        .height(210.dp)
                         .testTag("lyrics_input_field"),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SportOrange,
-                        unfocusedBorderColor = SportCardBorder,
-                        focusedTextColor = TextWhite,
-                        unfocusedTextColor = TextWhite,
+                        unfocusedBorderColor = editorPalette.borderColor,
+                        focusedTextColor = editorPalette.activeText,
+                        unfocusedTextColor = editorPalette.activeText,
                         cursorColor = SportOrange
                     )
                 )
