@@ -57,7 +57,8 @@ sealed class DuplicateCheckOutcome {
 class AudioDuplicateDetector(
     private val context: Context,
     private val storage: TrackStorage,
-    var acousticFingerprintingEnabled: Boolean = true
+    var acousticFingerprintingEnabled: Boolean = true,
+    private val inMemoryOnly: Boolean = false
 ) {
     private val cache = ConcurrentHashMap<String, AudioFingerprintRecord>()
     private val loadMutex = Mutex()
@@ -72,8 +73,10 @@ class AudioDuplicateDetector(
         if (isLoaded) return
         loadMutex.withLock {
             if (!isLoaded) {
-                val loaded = storage.loadAudioFingerprints()
-                cache.putAll(loaded)
+                if (!inMemoryOnly) {
+                    val loaded = storage.loadAudioFingerprints()
+                    cache.putAll(loaded)
+                }
                 isLoaded = true
             }
         }
@@ -110,12 +113,14 @@ class AudioDuplicateDetector(
             cache.clear()
             isDirty = false
             isLoaded = true
-            storage.saveAudioFingerprints(emptyMap())
+            if (!inMemoryOnly) {
+                storage.saveAudioFingerprints(emptyMap())
+            }
         }
     }
 
     suspend fun flushCache() {
-        if (!isDirty) return
+        if (inMemoryOnly || !isDirty) return
         saveMutex.withLock {
             if (isDirty) {
                 storage.saveAudioFingerprints(HashMap(cache))

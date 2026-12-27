@@ -123,11 +123,16 @@ fun VaultScreen(
     sortOption: TrackSortOption = TrackSortOption.DEFAULT,
     isSelectionMode: Boolean = false,
     selectedTrackIds: Set<String> = emptySet(),
+    showDeleteSelectedDialog: Boolean = false,
     onOpenSort: () -> Unit = {},
     onEnterSelectionMode: () -> Unit = {},
     onToggleTrackSelection: (String) -> Unit = {},
     onSelectAllToggle: () -> Unit = {},
     onClearSelection: () -> Unit = {},
+    onDeleteSelectedClick: () -> Unit = {},
+    onConfirmDeleteSelected: () -> Unit = {},
+    onCancelDeleteSelected: () -> Unit = {},
+    onSyncLrcFolder: () -> Unit = {},
     onPlayTrack: (Track) -> Unit,
     onTogglePlayPause: () -> Unit,
     onPlayNext: () -> Unit,
@@ -501,6 +506,8 @@ fun VaultScreen(
                 tagPrefix = "vault",
                 onSelectAllToggle = onSelectAllToggle,
                 onClearSelection = onClearSelection,
+                onDeleteSelected = onDeleteSelectedClick,
+                deleteContentDescription = "Keluarkan lagu terpilih dari Vault",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
             )
         }
@@ -772,6 +779,29 @@ fun VaultScreen(
                         )
                     }
 
+                    if (vaultTracks.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                showAddMenuDialog = false
+                                onSyncLrcFolder()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_sync_lrc_folder_btn")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Muat Lirik .LRC dari Folder",
+                                fontFamily = RajdhaniFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = TextWhite
+                            )
+                        }
+                    }
+
                     if (mainLibraryTracks.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
@@ -857,6 +887,58 @@ fun VaultScreen(
             confirmButton = {},
             dismissButton = {
                 OutlinedButton(onClick = { showMoveFromLibraryDialog = false }) {
+                    Text("Batal", fontFamily = RajdhaniFontFamily, color = TextWhite)
+                }
+            },
+            containerColor = SportCardSurface,
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    if (showDeleteSelectedDialog) {
+        AlertDialog(
+            onDismissRequest = onCancelDeleteSelected,
+            modifier = Modifier.testTag("vault_confirm_delete_selected_dialog"),
+            title = {
+                Text(
+                    text = "Keluarkan ${selectedTrackIds.size} Lagu dari Vault?",
+                    fontFamily = RajdhaniFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = TextWhite
+                )
+            },
+            text = {
+                Text(
+                    text = "Lagu yang dipilih hanya dihapus dari daftar Hidden Music Vault. File audio asli dan lirik di penyimpanan perangkat Anda tetap aman dan tidak dihapus.",
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 13.sp,
+                    color = TextMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmDeleteSelected,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SportRed,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_confirm_delete_selected_btn")
+                ) {
+                    Text("Hapus dari Vault", fontFamily = RajdhaniFontFamily, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = onCancelDeleteSelected,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_cancel_delete_selected_btn")
+                ) {
                     Text("Batal", fontFamily = RajdhaniFontFamily, color = TextWhite)
                 }
             },

@@ -532,6 +532,29 @@ fun MainPlayerScreen(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
+                                                    text = "Muat Lirik .LRC dari Folder",
+                                                    fontFamily = OutfitFontFamily,
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 13.sp,
+                                                    color = TextWhite
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.FolderOpen,
+                                                    contentDescription = "Muat Lirik .LRC dari Folder",
+                                                    tint = TextWhite
+                                                )
+                                            },
+                                            onClick = {
+                                                showCollectionMenu = false
+                                                lrcFolderPickerLauncher.launch(null)
+                                            },
+                                            modifier = Modifier.testTag("menu_sync_lrc_folder_btn")
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
                                                     text = "Hapus Semua Lagu (${allTracksList.size})",
                                                     fontFamily = OutfitFontFamily,
                                                     fontWeight = FontWeight.Medium,
@@ -566,6 +589,8 @@ fun MainPlayerScreen(
                                     tagPrefix = "main",
                                     onSelectAllToggle = { viewModel.selectAllVisibleMainTracks() },
                                     onClearSelection = { viewModel.clearMainSelection() },
+                                    onDeleteSelected = { viewModel.promptDeleteSelectedMainTracks() },
+                                    deleteContentDescription = "Hapus lagu terpilih dari daftar",
                                     modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
                                 )
                             }
@@ -681,11 +706,19 @@ fun MainPlayerScreen(
                     sortOption = uiState.vaultSortOption,
                     isSelectionMode = uiState.isVaultSelectionMode,
                     selectedTrackIds = uiState.selectedVaultTrackIds,
+                    showDeleteSelectedDialog = uiState.showDeleteSelectedVaultDialog,
                     onOpenSort = { viewModel.setShowVaultSortDialog(true) },
                     onEnterSelectionMode = { viewModel.enterVaultSelectionMode() },
                     onToggleTrackSelection = { id -> viewModel.toggleVaultTrackSelection(id) },
                     onSelectAllToggle = { viewModel.selectAllVisibleVaultTracks() },
                     onClearSelection = { viewModel.clearVaultSelection() },
+                    onDeleteSelectedClick = { viewModel.promptDeleteSelectedVaultTracks() },
+                    onConfirmDeleteSelected = { viewModel.confirmDeleteSelectedVaultTracks() },
+                    onCancelDeleteSelected = { viewModel.cancelDeleteSelectedVaultTracks() },
+                    onSyncLrcFolder = {
+                        viewModel.beginVaultDocumentPicker()
+                        lrcFolderPickerLauncher.launch(null)
+                    },
                     onPlayTrack = { track ->
                         viewModel.playVaultTrack(track)
                     },
@@ -951,6 +984,59 @@ fun MainPlayerScreen(
                     }
                 },
                 containerColor = com.example.ui.theme.SportCardSurface,
+                shape = RoundedCornerShape(16.dp)
+            )
+        }
+
+        // Delete Selected Main Tracks Confirmation Dialog
+        if (uiState.showDeleteSelectedMainDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.cancelDeleteSelectedMainTracks() },
+                modifier = Modifier.testTag("main_confirm_delete_selected_dialog"),
+                title = {
+                    Text(
+                        text = "Hapus ${uiState.selectedMainTrackIds.size} Lagu dari Daftar?",
+                        fontFamily = RajdhaniFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = TextWhite
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Tindakan ini hanya menghapus lagu yang dipilih dari daftar putar PlayLish Ride Mode. File audio asli dan lirik di penyimpanan perangkat Anda tetap aman dan tidak dihapus.",
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 13.sp,
+                        color = TextMuted
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.confirmDeleteSelectedMainTracks() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SportRed,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("main_confirm_delete_selected_btn")
+                    ) {
+                        Text("Hapus", fontFamily = RajdhaniFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { viewModel.cancelDeleteSelectedMainTracks() },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("main_cancel_delete_selected_btn")
+                    ) {
+                        Text("Batal", fontFamily = RajdhaniFontFamily, color = TextWhite)
+                    }
+                },
+                containerColor = SportCardSurface,
                 shape = RoundedCornerShape(16.dp)
             )
         }

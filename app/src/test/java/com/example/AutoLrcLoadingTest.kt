@@ -330,10 +330,11 @@ class AutoLrcLoadingTest {
 
     @Test
     fun `05_hidden music vault and vault favorite auto-load matching LRC and never overwrite existing manual lyrics`() {
-        val audioBytes = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10)
-        File(testDir, "Rahasia Malam.mp3").writeBytes(audioBytes)
+        val audioBytesA = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x01)
+        val audioBytesB = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x10, 0x02)
+        File(testDir, "Rahasia Malam.mp3").writeBytes(audioBytesA)
         File(testDir, "rahasia malam.LRC").writeText("[00:03.00]Baris rahasia satu\n[00:11.00]Baris rahasia dua")
-        File(testDir, "Manual Song.mp3").writeBytes(audioBytes)
+        File(testDir, "Manual Song.mp3").writeBytes(audioBytesB)
         File(testDir, "Manual Song.lrc").writeText("[00:01.00]Otomatis dari folder (TIDAK BOLEH menimpa manual)")
 
         val authority = "com.example.test.vault.lrcprovider"
